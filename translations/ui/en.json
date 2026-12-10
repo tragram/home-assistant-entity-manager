@@ -221,7 +221,11 @@
     "retry_failed": "Retry failed devices",
     "status_completed": "Completed",
     "status_warning": "Warning",
-    "status_failed": "Failed"
+    "status_failed": "Failed",
+    "reset_device_names": "Reset device names to integration names",
+    "reset_device_names_hint": "Remove custom device names stored in Home Assistant. Entity IDs follow the integration name.",
+    "reset_entity_names": "Reset entity names to integration names",
+    "reset_entity_names_hint": "Remove custom entity names stored in Home Assistant. Entity IDs follow the integration name."
   },
   "units": {
     "entities": "Entities",

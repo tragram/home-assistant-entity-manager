@@ -2304,6 +2304,28 @@
                                 <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')">Recreate every entity ID and display name from the current naming templates.</span>
                             </span>
                         </label>
+                        <label class="flex items-start gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
+                            <input type="checkbox"
+                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                   x-model="batchRename.resetDeviceNames"
+                                   @change="refreshBatchRenamePreviews()"
+                                   :disabled="batchRename.previewing || batchRename.submitting">
+                            <span>
+                                <span class="font-medium block" x-text="t('batch_rename.reset_device_names')">Reset device names to integration names</span>
+                                <span class="text-gray-500" x-text="t('batch_rename.reset_device_names_hint')">Remove custom device names stored in Home Assistant. Entity IDs follow the integration name.</span>
+                            </span>
+                        </label>
+                        <label class="flex items-start gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
+                            <input type="checkbox"
+                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                   x-model="batchRename.resetEntityNames"
+                                   @change="refreshBatchRenamePreviews()"
+                                   :disabled="batchRename.previewing || batchRename.submitting">
+                            <span>
+                                <span class="font-medium block" x-text="t('batch_rename.reset_entity_names')">Reset entity names to integration names</span>
+                                <span class="text-gray-500" x-text="t('batch_rename.reset_entity_names_hint')">Remove custom entity names stored in Home Assistant. Entity IDs follow the integration name.</span>
+                            </span>
+                        </label>
                     </div>
                     <button @click="closeBatchRenameReview()" class="btn btn-ghost btn-sm">
                         <i class="ri-close-line"></i>
@@ -2330,7 +2352,7 @@
                                            x-model="row.base_name"
                                            @input="rememberBatchRenameDraft(row.device_id, $event.target.value)"
                                            @change="refreshBatchRenamePreviews()"
-                                           :disabled="batchRename.previewing || batchRename.submitting">
+                                           :disabled="batchRename.previewing || batchRename.submitting || batchRename.resetDeviceNames">
                                     <div class="text-xs text-blue-700 mt-1 truncate">
                                         <span class="font-medium" x-text="t('device.new_name')">New name</span>:
                                         <span x-text="row.new_name"></span>
@@ -2873,6 +2895,8 @@
                     rows: [],
                     drafts: {},
                     resetEntityIds: false,
+                    resetDeviceNames: false,
+                    resetEntityNames: false,
                     previewing: false,
                     previewGeneration: 0,
                     submitting: false,
@@ -4131,6 +4155,8 @@
                         this.batchRename.rows = [];
                         this.batchRename.drafts = {};
                         this.batchRename.resetEntityIds = false;
+                        this.batchRename.resetDeviceNames = false;
+                        this.batchRename.resetEntityNames = false;
                         this.batchRename.showReview = false;
                         this.batchRename.error = '';
                     }
@@ -4259,21 +4285,34 @@
                             planned_entities: [],
                             entity_changes: []
                         }]));
+                        const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
                         for (const row of sourceRows) {
                             const device = this.hierarchy.devices.find(item => item.id === row.device_id);
                             const entities = this.hierarchy.entities.filter(entity => entity.device_id === row.device_id);
-                            entries.push({
-                                device_id: row.device_id,
-                                entity: null,
-                                kind: 'device',
-                                context: this.deviceNamingContext(device, row.base_name.trim())
-                            });
+                            // A device-name reset removes name_by_user, so the
+                            // integration's name drives the generated entity IDs.
+                            const deviceBase = resetDeviceNames
+                                ? (device?.integration_base_name ?? device?.integration_name ?? '')
+                                : row.base_name.trim();
+                            if (resetDeviceNames) {
+                                previewByDevice.get(row.device_id).new_name =
+                                    device?.integration_name || row.current_name;
+                            } else {
+                                entries.push({
+                                    device_id: row.device_id,
+                                    entity: null,
+                                    kind: 'device',
+                                    context: this.deviceNamingContext(device, deviceBase)
+                                });
+                            }
                             for (const entity of entities) {
-                                const resetSuffix = this.batchRename.resetEntityIds
+                                // Resetting names also discards the override as
+                                // the ID suffix; the worker uses the native name.
+                                const resetSuffix = resetEntityIds || resetEntityNames
                                     ? (entity.native_base_name ?? entity.base_name ?? '')
                                     : null;
                                 const context = this.entityNamingContext(entity, resetSuffix);
-                                context.device = row.base_name.trim();
+                                context.device = deviceBase;
                                 entries.push({device_id: row.device_id, entity, kind: 'entity', context});
                             }
                         }
@@ -4300,23 +4339,32 @@
                                 preview.new_name = rendered.device_name || sourceRow.current_name;
                                 return;
                             }
+                            const hasOverride = entry.entity.user_name !== null && entry.entity.user_name !== undefined;
+                            let newName;
+                            if (resetEntityNames) {
+                                // The override is removed; HA falls back to the
+                                // integration-provided name.
+                                newName = entry.entity.integration_name ?? '';
+                            } else if (!resetEntityIds && hasOverride) {
+                                // The worker preserves HA name overrides during
+                                // a device rename, including an explicit blank.
+                                newName = entry.entity.user_name;
+                            } else {
+                                newName = rendered.entity_name;
+                            }
                             const plan = {
                                 old_id: entry.entity.id,
                                 new_id: rendered.entity_id,
                                 old_name: entry.entity.original_name ?? '',
-                                // The worker preserves HA name overrides during
-                                // a device rename, including an explicit blank.
-                                new_name: !this.batchRename.resetEntityIds &&
-                                    entry.entity.user_name !== null && entry.entity.user_name !== undefined
-                                    ? entry.entity.user_name
-                                    : rendered.entity_name,
+                                new_name: newName,
+                                clears_override: resetEntityNames && hasOverride,
                                 user_name: entry.entity.user_name,
                                 expected_base: entry.context.entity,
                                 registry_id: entry.entity.registry_id
                             };
                             preview.planned_entities.push(plan);
                             const nameChanged = plan.old_name !== plan.new_name;
-                            if (plan.old_id !== plan.new_id || nameChanged) {
+                            if (plan.old_id !== plan.new_id || nameChanged || plan.clears_override) {
                                 preview.entity_changes.push(plan);
                             }
                         });
@@ -4347,7 +4395,9 @@
                     const targets = new Map();
                     for (const row of rows) {
                         row.conflicts = [];
-                        if (!row.base_name.trim()) row.conflicts.push(this.t('batch_rename.empty_name'));
+                        if (!this.batchRename.resetDeviceNames && !row.base_name.trim()) {
+                            row.conflicts.push(this.t('batch_rename.empty_name'));
+                        }
                         for (const plan of row.planned_entities) {
                             const owners = targets.get(plan.new_id) || [];
                             owners.push({row, plan});
@@ -4367,7 +4417,13 @@
                         }
                     }
                     for (const row of rows) {
-                        row.has_changes = row.current_name !== row.new_name || row.entity_changes.length > 0;
+                        const device = this.hierarchy.devices.find(item => item.id === row.device_id);
+                        // Clearing an override that matches the integration
+                        // name is invisible but still a change to apply.
+                        row.clears_device_override = this.batchRename.resetDeviceNames && device?.has_name_override === true;
+                        row.has_changes = row.current_name !== row.new_name
+                            || row.clears_device_override
+                            || row.entity_changes.length > 0;
                     }
                 },
 
@@ -4399,7 +4455,9 @@
                                 devices: this.batchRenameReadyRows.map(row => ({
                                     device_id: row.device_id,
                                     new_name: row.new_name,
-                                    reset_entity_ids: this.batchRename.resetEntityIds
+                                    reset_entity_ids: this.batchRename.resetEntityIds,
+                                    reset_device_name: this.batchRename.resetDeviceNames,
+                                    reset_entity_names: this.batchRename.resetEntityNames
                                 }))
                             })
                         });
@@ -4431,6 +4489,8 @@
                     this.batchRename.rows = [];
                     this.batchRename.drafts = {};
                     this.batchRename.resetEntityIds = false;
+                    this.batchRename.resetDeviceNames = false;
+                    this.batchRename.resetEntityNames = false;
                     await this.loadHierarchy();
                 },
 
@@ -4440,7 +4500,9 @@
                         .map(device => ({
                             device_id: device.device_id,
                             new_name: device.new_name,
-                            reset_entity_ids: device.reset_entity_ids === true
+                            reset_entity_ids: device.reset_entity_ids === true,
+                            reset_device_name: device.reset_device_name === true,
+                            reset_entity_names: device.reset_entity_names === true
                         }));
                     if (!devices.length) return;
                     try {

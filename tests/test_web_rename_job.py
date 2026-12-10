@@ -238,6 +238,160 @@ def test_device_rename_plan_resets_ids_and_names() -> None:
     assert changes == [("sensor.custom_id", "sensor.kitchen_temperature", "Temperature")]
 
 
+def test_device_rename_plan_clears_entity_name_overrides() -> None:
+    """A name reset removes overrides and derives IDs from the native name."""
+
+    class FakeRestructurer:
+        entities = {"sensor.custom_id": {"device_id": "dev1", "name": "My displayed temperature"}}
+
+        def generate_new_entity_id(
+            self,
+            entity_id: str,
+            state: dict,
+            entity_name: str | None = None,
+        ) -> tuple[str, str]:
+            suffix = entity_name or state["attributes"]["native_name"]
+            return f"sensor.kitchen_{suffix.lower().replace(' ', '_')}", suffix
+
+    changes = web_ui._plan_device_entity_changes(
+        FakeRestructurer(),
+        "dev1",
+        [{"entity_id": "sensor.custom_id", "attributes": {"native_name": "Temperature"}}],
+        {"sensor.custom_id": "My displayed temperature"},
+        {"sensor.custom_id": "My displayed temperature"},
+        reset_entity_names=True,
+    )
+
+    assert changes == [("sensor.custom_id", "sensor.kitchen_temperature", None)]
+
+
+def test_batch_device_rename_accepts_name_reset_without_name(client):
+    """A device-name reset needs no client name; flags are stored only when set."""
+    c, store = client
+
+    response = c.post(
+        "/api/rename_devices",
+        json={
+            "devices": [
+                {"device_id": "dev1", "reset_device_name": True, "reset_entity_names": True},
+                {"device_id": "dev2", "new_name": "Lamp", "reset_device_name": False},
+            ]
+        },
+    )
+
+    assert response.status_code == 202
+    assert store.load(response.get_json()["job_id"])["payload"]["devices"] == [
+        {"device_id": "dev1", "new_name": "", "reset_device_name": True, "reset_entity_names": True},
+        {"device_id": "dev2", "new_name": "Lamp"},
+    ]
+
+
+def test_device_rename_reset_clears_device_name_override(monkeypatch) -> None:
+    """A device-name reset removes name_by_user and reports the integration name."""
+    device_calls = []
+    entity_calls = []
+    plan_args = []
+
+    class FakeWebSocket:
+        def __init__(self, url: str, token: str) -> None:
+            """Accept connection details."""
+
+        async def connect(self) -> None:
+            """Open the fake connection."""
+
+        async def disconnect(self) -> None:
+            """Close the fake connection."""
+
+    class FakeRestructurer:
+        devices = {"dev1": {"name": "Hue lamp", "name_by_user": "Hall Lamp"}}
+        entities = {"light.hall_lamp": {"device_id": "dev1", "name": "Ceiling", "original_name": None}}
+
+        async def load_structure(self, websocket: FakeWebSocket) -> None:
+            """Accept registry reloads."""
+
+    class FakeDependencyUpdater:
+        def __init__(self, base_url: str, token: str) -> None:
+            """Accept connection settings."""
+
+        async def get_states(self) -> list[dict]:
+            return [{"entity_id": "light.hall_lamp", "attributes": {}}]
+
+        async def update_all_dependencies_batch(self, *args) -> dict:
+            return {"total_success": 0, "errors": []}
+
+    class FakeReferenceUpdater:
+        def __init__(self, *args) -> None:
+            """Accept updater dependencies."""
+
+        async def update_dashboards(self, rename_pairs: list) -> dict:
+            return {"updated": [], "manual": []}
+
+    class FakeDeviceRegistry:
+        def __init__(self, websocket: FakeWebSocket) -> None:
+            """Accept the worker WebSocket."""
+
+        async def rename_device(self, device_id: str, new_name: str | None) -> bool:
+            device_calls.append((device_id, new_name))
+            return True
+
+    class FakeEntityRegistry:
+        def __init__(self, websocket: FakeWebSocket) -> None:
+            """Accept the worker WebSocket."""
+
+        async def rename_entity(self, old_id: str, new_id: str | None, name: str | None) -> None:
+            entity_calls.append((old_id, new_id, name))
+
+    class FakeContext:
+        def progress(self, completed: int, total: int, **details) -> None:
+            """Accept a progress update."""
+
+        def log(self, level: str, message: str) -> None:
+            """Accept a worker log entry."""
+
+    async def fake_init_client() -> None:
+        """Keep the preconfigured fake restructurer."""
+
+    async def fake_sync(*args) -> dict:
+        return {"supported": False, "synced": False}
+
+    def fake_plan(*args) -> list:
+        plan_args.append(args)
+        return [("light.hall_lamp", "light.hue_lamp", None)]
+
+    monkeypatch.setenv("HA_URL", "http://homeassistant:8123")
+    monkeypatch.setenv("HA_TOKEN", "token")
+    monkeypatch.setitem(web_ui.renamer_state, "restructurer", FakeRestructurer())
+    monkeypatch.setattr(web_ui, "HomeAssistantWebSocket", FakeWebSocket)
+    monkeypatch.setattr(web_ui, "DependencyUpdater", FakeDependencyUpdater)
+    monkeypatch.setattr(web_ui, "ReferenceUpdater", FakeReferenceUpdater)
+    monkeypatch.setattr(web_ui, "LovelaceUpdater", lambda websocket: object())
+    monkeypatch.setattr(web_ui, "DeviceRegistry", FakeDeviceRegistry)
+    monkeypatch.setattr(web_ui, "EntityRegistry", FakeEntityRegistry)
+    monkeypatch.setattr(web_ui, "init_client", fake_init_client)
+    monkeypatch.setattr(web_ui, "_sync_z2m_name", fake_sync)
+    monkeypatch.setattr(web_ui, "_plan_device_entity_changes", fake_plan)
+
+    result = asyncio.run(
+        web_ui.rename_device_handler(
+            {
+                "payload": {
+                    "device_id": "dev1",
+                    "new_name": "",
+                    "reset_device_name": True,
+                    "reset_entity_names": True,
+                }
+            },
+            FakeContext(),
+        )
+    )
+
+    assert device_calls == [("dev1", None)]
+    assert entity_calls == [("light.hall_lamp", "light.hue_lamp", None)]
+    assert plan_args[0][-1] is True  # reset_entity_names forwarded to the planner
+    assert result["new_name"] == "Hue lamp"
+    assert result["message"].startswith("Device name reset to: Hue lamp")
+
+
 def test_device_rename_includes_switch_as_light_helper() -> None:
     """A device rename includes helpers linked by source entity ID or registry UUID."""
 

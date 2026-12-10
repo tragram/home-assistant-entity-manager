@@ -15,9 +15,16 @@ class DeviceRegistry:
     def __init__(self, websocket: HomeAssistantWebSocket):
         self.ws = websocket
 
-    async def rename_device(self, device_id: str, new_name: str) -> Dict[str, Any]:
-        """Benennt ein Gerät um"""
-        logger.info(f"Renaming device {device_id} to '{new_name}'")
+    async def rename_device(self, device_id: str, new_name: Optional[str]) -> Dict[str, Any]:
+        """Benennt ein Gerät um.
+
+        ``None`` removes the user's name override so Home Assistant falls back
+        to the name provided by the integration.
+        """
+        if new_name is None:
+            logger.info(f"Resetting device {device_id} to its integration name")
+        else:
+            logger.info(f"Renaming device {device_id} to '{new_name}'")
 
         try:
             # Update device registry

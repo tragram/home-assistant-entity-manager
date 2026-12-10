@@ -221,7 +221,11 @@
     "retry_failed": "Reintentar dispositivos fallidos",
     "status_completed": "Completado",
     "status_warning": "Advertencia",
-    "status_failed": "Fallido"
+    "status_failed": "Fallido",
+    "reset_device_names": "Restablecer nombres de dispositivos a los de la integración",
+    "reset_device_names_hint": "Elimina los nombres personalizados de dispositivos guardados en Home Assistant. Los IDs de entidad siguen el nombre de la integración.",
+    "reset_entity_names": "Restablecer nombres de entidades a los de la integración",
+    "reset_entity_names_hint": "Elimina los nombres personalizados de entidades guardados en Home Assistant. Los IDs de entidad siguen el nombre de la integración."
   },
   "units": {
     "entities": "Entidades",

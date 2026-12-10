@@ -2520,13 +2520,21 @@ def rename_device():
                 409,
             )
 
-    payload: dict[str, Any] = {"device_id": device_id, "new_name": new_name}
-    if data.get("reset_entity_ids") is True:
-        payload["reset_entity_ids"] = True
+    payload: dict[str, Any] = {"device_id": device_id, "new_name": new_name, **_device_rename_flags(data)}
     job = new_job("rename_device", payload, job_id=uuid.uuid4().hex)
     renamer_state["job_store"].save(job)
     renamer_state["worker"].enqueue(job)
     return jsonify(job), 202
+
+
+# Opt-in device-rename options. Only an explicit ``True`` enables one, so a
+# stored payload never carries a falsy flag.
+_DEVICE_RENAME_FLAGS = ("reset_entity_ids", "reset_device_name", "reset_entity_names")
+
+
+def _device_rename_flags(item: dict[str, Any]) -> dict[str, bool]:
+    """Return the enabled opt-in options of one device-rename request."""
+    return {flag: True for flag in _DEVICE_RENAME_FLAGS if item.get(flag) is True}
 
 
 def _job_device_ids(job: dict[str, Any]) -> set[str]:
@@ -2553,18 +2561,18 @@ def _validated_device_renames(data: Any) -> tuple[Optional[list[dict[str, Any]]]
         if not isinstance(item, dict):
             return None, "Each device rename must be an object"
         device_id = sanitize_registry_id(item.get("device_id"))
+        flags = _device_rename_flags(item)
+        # A name reset takes the integration's name, so the client's name is
+        # only a display label there and may be omitted.
         new_name = sanitize_name(item.get("new_name"))
         if not device_id:
             return None, "Invalid device ID"
-        if not new_name:
+        if not new_name and not flags.get("reset_device_name"):
             return None, f"Invalid device name for {device_id}"
         if device_id in seen:
             return None, f"Device {device_id} appears more than once"
         seen.add(device_id)
-        device: dict[str, Any] = {"device_id": device_id, "new_name": new_name}
-        if item.get("reset_entity_ids") is True:
-            device["reset_entity_ids"] = True
-        devices.append(device)
+        devices.append({"device_id": device_id, "new_name": new_name or "", **flags})
     return devices, None
 
 
@@ -2603,18 +2611,26 @@ def _plan_device_entity_changes(
     preserved_entity_names: Optional[dict[str, str]] = None,
     preserved_user_names: Optional[dict[str, str]] = None,
     reset_entity_ids: bool = False,
-) -> list[tuple[str, str, str]]:
-    """Generate template-based entity changes for a renamed device."""
+    reset_entity_names: bool = False,
+) -> list[tuple[str, str, Optional[str]]]:
+    """Generate template-based entity changes for a renamed device.
+
+    With ``reset_entity_names`` every entity's registry name override is
+    removed (``None``), so HA shows the integration-provided name again. Its
+    entity ID is then derived from that native name too, not from the
+    override being discarded.
+    """
     states_by_id = {state["entity_id"]: state for state in states}
     preserved_entity_names = preserved_entity_names or {}
     preserved_user_names = preserved_user_names or {}
+    use_native_names = reset_entity_ids or reset_entity_names
     changes = []
     for entity_id in _device_entity_scope(restructurer, device_id):
         entity_info = restructurer.entities[entity_id]
         generation_args = (
             entity_id,
             states_by_id.get(entity_id, {}),
-            None if reset_entity_ids else preserved_entity_names.get(entity_id),
+            None if use_native_names else preserved_entity_names.get(entity_id),
         )
         if entity_info.get("device_id") == device_id:
             new_entity_id, new_friendly_name = restructurer.generate_new_entity_id(*generation_args)
@@ -2625,7 +2641,9 @@ def _plan_device_entity_changes(
                 *generation_args,
                 device_id=device_id,
             )
-        if not reset_entity_ids and entity_id in preserved_user_names:
+        if reset_entity_names:
+            new_friendly_name = None
+        elif not reset_entity_ids and entity_id in preserved_user_names:
             new_friendly_name = preserved_user_names[entity_id]
         changes.append((entity_id, new_entity_id, new_friendly_name))
     return changes
@@ -2743,8 +2761,10 @@ async def rename_device_handler(job, ctx):
     """
     payload = job["payload"]
     device_id = payload["device_id"]
-    new_name = payload["new_name"]
+    new_name = payload.get("new_name") or ""
     reset_entity_ids = payload.get("reset_entity_ids") is True
+    reset_device_name = payload.get("reset_device_name") is True
+    reset_entity_names = payload.get("reset_entity_names") is True
 
     base_url = os.getenv("HA_URL")
     token = os.getenv("HA_TOKEN")
@@ -2772,11 +2792,21 @@ async def rename_device_handler(job, ctx):
 
         device_registry = DeviceRegistry(ws)
         device_info = getattr(renamer_state["restructurer"], "devices", {}).get(device_id, {})
-        current_device_name = (
-            device_info.get("name_by_user") or device_info.get("name") or device_info.get("model") or ""
+        if reset_device_name:
+            # Remove the user's override instead of writing a new one; HA then
+            # shows the integration's name, which is also used for the entities.
+            new_name = device_info.get("name") or device_info.get("model") or new_name
+            device_name_changed = not device_info or device_info.get("name_by_user") is not None
+            requested_device_name = None
+        else:
+            current_device_name = (
+                device_info.get("name_by_user") or device_info.get("name") or device_info.get("model") or ""
+            )
+            device_name_changed = not device_info or current_device_name != new_name
+            requested_device_name = new_name
+        success = (
+            await device_registry.rename_device(device_id, requested_device_name) if device_name_changed else True
         )
-        device_name_changed = not device_info or current_device_name != new_name
-        success = await device_registry.rename_device(device_id, new_name) if device_name_changed else True
 
         if not success:
             raise RuntimeError("Failed to rename device in Home Assistant")
@@ -2814,6 +2844,7 @@ async def rename_device_handler(job, ctx):
             preserved_entity_names,
             preserved_user_names,
             reset_entity_ids,
+            reset_entity_names,
         )
 
         total = len(entity_changes)
@@ -2890,7 +2921,10 @@ async def rename_device_handler(job, ctx):
             f"Skipped: {entities_skipped}, Dependencies: {dependencies_updated}"
         )
 
-        message = f"Device renamed to: {new_name}"
+        if reset_device_name:
+            message = f"Device name reset to: {new_name}"
+        else:
+            message = f"Device renamed to: {new_name}"
         if entities_updated > 0:
             message += f" ({entities_updated} entities"
             if dependencies_updated > 0:
@@ -2902,6 +2936,7 @@ async def rename_device_handler(job, ctx):
         return {
             "success": True,
             "message": message,
+            "new_name": new_name,
             "entities_updated": entities_updated,
             "entities_failed": entities_failed,
             "entity_errors": entity_errors,
@@ -2951,7 +2986,7 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
 
     for index, item in enumerate(devices, start=1):
         device_id = item["device_id"]
-        new_name = item["new_name"]
+        new_name = item.get("new_name") or device_id
         child_ctx = _BatchDeviceRenameContext(ctx, index, total, new_name)
         ctx.log("DEVICE", f"Starting {device_id} -> {new_name}")
         try:
@@ -2970,8 +3005,8 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
             results.append(
                 {
                     "device_id": device_id,
-                    "new_name": new_name,
-                    "reset_entity_ids": item.get("reset_entity_ids") is True,
+                    "new_name": result.get("new_name") or new_name,
+                    **_device_rename_flags(item),
                     "status": status,
                     "result": result,
                 }
@@ -2984,7 +3019,7 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
                 {
                     "device_id": device_id,
                     "new_name": new_name,
-                    "reset_entity_ids": item.get("reset_entity_ids") is True,
+                    **_device_rename_flags(item),
                     "status": "failed",
                     "error": str(error),
                 }
@@ -3153,6 +3188,8 @@ async def _get_hierarchy_async():
 
             # Strip area prefix from device name
             # e.g., "Büro Homepod" with area "Büro" -> "Homepod"
+            # Name HA shows once the user's override (name_by_user) is removed.
+            integration_name = device_data.get("name") or device_data.get("model") or ""
             representative_entity_id = first_entity_by_device.get(device_id)
             if representative_entity_id:
                 naming_context = restructurer.build_naming_context(
@@ -3161,10 +3198,13 @@ async def _get_hierarchy_async():
                 )
                 base_name = naming_context["device"]
                 suggested_name = restructurer.naming_templates.render("device_name", naming_context)
+                integration_base_name = restructurer._base_device_name(integration_name, naming_context)
             else:
                 base_name = raw_name
+                integration_base_name = integration_name
                 if area_id and area_id in area_names:
                     base_name = _strip_prefix(raw_name, area_names[area_id])
+                    integration_base_name = _strip_prefix(integration_name, area_names[area_id])
                 suggested_name = raw_name
 
             # Extract integration(s) from identifiers
@@ -3200,6 +3240,9 @@ async def _get_hierarchy_async():
                     "name": raw_name,  # Original HA name
                     "base_name": base_name,  # Stripped base name for display
                     "suggested_name": suggested_name,
+                    "has_name_override": device_data.get("name_by_user") is not None,
+                    "integration_name": integration_name,  # Name after removing the override
+                    "integration_base_name": integration_base_name,
                     "area_id": area_id,
                     "manufacturer": device_data.get("manufacturer"),
                     "model": device_data.get("model"),
@@ -3255,6 +3298,7 @@ async def _get_hierarchy_async():
                     "device_class": device_class,
                     "original_name": original_name,  # Original HA friendly name
                     "user_name": user_name,  # Explicit HA entity-name override, or None
+                    "integration_name": entity_data.get("original_name"),  # Name without the override
                     "user_base_name": user_base_name,  # Override stripped to its entity-only suffix
                     "base_name": base_name,  # Stripped base name for editing
                     "native_base_name": native_base_name,  # Used by the explicit reset/revert action

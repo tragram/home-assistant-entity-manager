@@ -221,7 +221,11 @@
     "retry_failed": "Réessayer les appareils en échec",
     "status_completed": "Terminé",
     "status_warning": "Avertissement",
-    "status_failed": "Échec"
+    "status_failed": "Échec",
+    "reset_device_names": "Rétablir les noms d’appareils de l’intégration",
+    "reset_device_names_hint": "Supprime les noms d’appareils personnalisés enregistrés dans Home Assistant. Les IDs d’entité suivent le nom de l’intégration.",
+    "reset_entity_names": "Rétablir les noms d’entités de l’intégration",
+    "reset_entity_names_hint": "Supprime les noms d’entités personnalisés enregistrés dans Home Assistant. Les IDs d’entité suivent le nom de l’intégration."
   },
   "units": {
     "entities": "Entités",

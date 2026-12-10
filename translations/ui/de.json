@@ -221,7 +221,11 @@
     "retry_failed": "Fehlgeschlagene erneut versuchen",
     "status_completed": "Abgeschlossen",
     "status_warning": "Warnung",
-    "status_failed": "Fehlgeschlagen"
+    "status_failed": "Fehlgeschlagen",
+    "reset_device_names": "Gerätenamen auf Integrationsnamen zurücksetzen",
+    "reset_device_names_hint": "Entfernt in Home Assistant gespeicherte eigene Gerätenamen. Entity-IDs folgen dem Integrationsnamen.",
+    "reset_entity_names": "Entity-Namen auf Integrationsnamen zurücksetzen",
+    "reset_entity_names_hint": "Entfernt in Home Assistant gespeicherte eigene Entity-Namen. Entity-IDs folgen dem Integrationsnamen."
   },
   "units": {
     "entities": "Entitäten",
