@@ -139,3 +139,32 @@ def test_v1_home_assistant_preset_is_migrated(tmp_path):
     assert migrated.get_config()["preset"] == "home_assistant"
     assert migrated.get_templates()["entity_id"] == "{area} {device} {entity}"
     assert json.loads(storage_path.read_text(encoding="utf-8"))["version"] == 2
+
+
+HA_TEMPLATES = {"device_name": "{device}", "entity_name": "{entity}", "entity_id": "{area} {device} {entity}"}
+
+
+def test_integration_device_name_template_is_optional(manager):
+    """Without the Zigbee2MQTT template the configuration stays a plain preset."""
+    config = manager.set_templates({**HA_TEMPLATES, "integration_device_name": "  "})
+
+    assert config["preset"] == "home_assistant"
+    assert "integration_device_name" not in config["templates"]
+    assert manager.has_template("integration_device_name") is False
+
+
+def test_integration_device_name_template_keeps_preset_and_survives_switching(manager):
+    """The Zigbee2MQTT template is independent of the presets for HA's own names."""
+    config = manager.set_templates({**HA_TEMPLATES, "integration_device_name": "{area} {device}"})
+    assert config["preset"] == "home_assistant"
+    assert manager.render("integration_device_name", sample_context()) == "Living room Thermostat"
+
+    config = manager.apply_preset("entity_manager")
+
+    assert config["templates"]["integration_device_name"] == "{area} {device}"
+    assert config["templates"]["device_name"] == "{area} {device}"
+
+
+def test_integration_device_name_template_requires_device(manager):
+    with pytest.raises(NamingTemplateError, match="integration device-name"):
+        manager.set_templates({**HA_TEMPLATES, "integration_device_name": "{area}"})

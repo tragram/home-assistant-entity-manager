@@ -62,7 +62,12 @@ _V1_HOME_ASSISTANT_TEMPLATES = {
 
 DEFAULT_PRESET = "entity_manager"
 DEFAULT_TEMPLATES = PRESETS[DEFAULT_PRESET]["templates"]
-TEMPLATE_KEYS = frozenset(DEFAULT_TEMPLATES)
+REQUIRED_TEMPLATE_KEYS = frozenset(DEFAULT_TEMPLATES)
+# Device name pushed to integrations that keep their own names (Zigbee2MQTT).
+# Optional and independent of the presets; empty means "the HA device name".
+INTEGRATION_DEVICE_NAME = "integration_device_name"
+OPTIONAL_TEMPLATE_KEYS = frozenset({INTEGRATION_DEVICE_NAME})
+TEMPLATE_KEYS = REQUIRED_TEMPLATE_KEYS | OPTIONAL_TEMPLATE_KEYS
 
 
 class NamingTemplateError(ValueError):
@@ -164,16 +169,21 @@ class NamingTemplates:
         """Validate a complete template set."""
         if not isinstance(templates, Mapping):
             raise NamingTemplateError("Templates must be an object")
-        missing = sorted(TEMPLATE_KEYS - set(templates))
+        missing = sorted(REQUIRED_TEMPLATE_KEYS - set(templates))
         extra = sorted(set(templates) - TEMPLATE_KEYS)
         if missing:
             raise NamingTemplateError(f"Missing templates: {', '.join(missing)}")
         if extra:
             raise NamingTemplateError(f"Unknown template types: {', '.join(extra)}")
-        for template in templates.values():
+        for key, template in templates.items():
+            if key in OPTIONAL_TEMPLATE_KEYS and template == "":
+                continue
             cls.validate_template(template)
         if "device" not in _field_names(templates["device_name"]):
             raise NamingTemplateError("The device-name template must contain {device}")
+        integration_template = templates.get(INTEGRATION_DEVICE_NAME)
+        if integration_template and "device" not in _field_names(integration_template):
+            raise NamingTemplateError("The integration device-name template must contain {device}")
         if "entity" not in _field_names(templates["entity_name"]):
             raise NamingTemplateError("The entity-name template must contain {entity}")
         if not {"device", "entity"}.intersection(_field_names(templates["entity_id"])):
@@ -182,8 +192,9 @@ class NamingTemplates:
     @staticmethod
     def matching_preset(templates: Mapping[str, str]) -> Optional[str]:
         """Return the preset matching ``templates``, if any."""
+        required = {key: value for key, value in templates.items() if key in REQUIRED_TEMPLATE_KEYS}
         for preset_id, preset in PRESETS.items():
-            if dict(templates) == preset["templates"]:
+            if required == preset["templates"]:
                 return preset_id
         return None
 
@@ -202,8 +213,14 @@ class NamingTemplates:
 
     def set_templates(self, templates: Mapping[str, str]) -> Dict[str, Any]:
         """Validate and save templates, detecting whether they match a preset."""
+        if not isinstance(templates, Mapping) or not all(isinstance(value, str) for value in templates.values()):
+            raise NamingTemplateError("Templates must be strings")
         clean_templates = {key: value.strip() for key, value in templates.items()}
         self.validate_templates(clean_templates)
+        # An empty optional template is the same as none at all.
+        clean_templates = {
+            key: value for key, value in clean_templates.items() if value or key not in OPTIONAL_TEMPLATE_KEYS
+        }
         with self._lock:
             candidate = deepcopy(self.data)
             previous = deepcopy(candidate["templates"])
@@ -227,13 +244,21 @@ class NamingTemplates:
         """Apply and persist a named preset."""
         if preset not in PRESETS:
             raise NamingTemplateError(f"Unknown preset: {preset}")
-        return self.set_templates(PRESETS[preset]["templates"])
+        # Presets cover HA's own names; keep the separate integration template.
+        optional = {key: value for key, value in self.data["templates"].items() if key in OPTIONAL_TEMPLATE_KEYS}
+        return self.set_templates({**PRESETS[preset]["templates"], **optional})
 
     def render(self, template_key: str, context: Mapping[str, Any], normalize: bool = False) -> str:
         """Render one active template with a safe, flat context."""
         if template_key not in TEMPLATE_KEYS:
             raise NamingTemplateError(f"Unknown template type: {template_key}")
+        if template_key not in self.data["templates"]:
+            raise NamingTemplateError(f"Template not configured: {template_key}")
         return self.render_template(self.data["templates"][template_key], context, normalize=normalize)
+
+    def has_template(self, template_key: str) -> bool:
+        """Return whether an optional template is configured."""
+        return bool(self.data["templates"].get(template_key))
 
     @classmethod
     def render_template(cls, template: str, context: Mapping[str, Any], normalize: bool = False) -> str:

@@ -1837,7 +1837,7 @@
                                 <div class="font-mono truncate">
                                     <span x-text="selectedDeviceData?.z2m_current_name"></span>
                                     <i class="ri-arrow-right-line"></i>
-                                    <span class="text-amber-700" x-text="selectedDeviceData?.name"></span>
+                                    <span class="text-amber-700" x-text="selectedDeviceData?.z2m_expected_name ?? selectedDeviceData?.name"></span>
                                 </div>
                             </div>
                             <button @click="syncZ2mName(selectedDeviceData)"

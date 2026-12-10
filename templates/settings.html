@@ -438,6 +438,14 @@
                            @input.debounce.400ms="previewNamingTemplates()">
                 </div>
                 <div class="form-group">
+                    <label x-text="t('settings.integration_device_name_template')">Zigbee2MQTT device name template</label>
+                    <input class="edit-input" style="width: 100%;" x-model="namingTemplates.integration_device_name"
+                           :placeholder="t('settings.integration_device_name_placeholder')"
+                           @input.debounce.400ms="previewNamingTemplates()">
+                    <p style="color: #6b7280; font-size: 0.8rem; margin-top: 4px;"
+                       x-text="t('settings.integration_device_name_hint')"></p>
+                </div>
+                <div class="form-group">
                     <label x-text="t('settings.entity_name_template')">Entity name template</label>
                     <input class="edit-input" style="width: 100%;" x-model="namingTemplates.entity_name"
                            @input.debounce.400ms="previewNamingTemplates()">
@@ -457,6 +465,7 @@
                     <strong x-text="t('settings.naming_preview')">Example preview</strong>
                     <div style="margin-top: 8px; font-size: 0.9rem;">
                         <div><span x-text="t('settings.device_name_template')"></span>: <code x-text="namingPreview.device_name || '—'"></code></div>
+                        <div><span x-text="t('settings.integration_device_name_template')"></span>: <code x-text="namingPreview.integration_device_name || namingPreview.device_name || '—'"></code></div>
                         <div><span x-text="t('settings.entity_name_template')"></span>: <code x-text="namingPreview.entity_name || '—'"></code></div>
                         <div><span x-text="t('settings.entity_id_template')"></span>: <code x-text="namingPreview.entity_id || '—'"></code></div>
                     </div>
@@ -747,7 +756,7 @@
                 tokenCopied: false,
                 namingPreset: 'entity_manager',
                 namingPresets: {},
-                namingTemplates: { device_name: '', entity_name: '', entity_id: '' },
+                namingTemplates: { device_name: '', integration_device_name: '', entity_name: '', entity_id: '' },
                 namingFields: [],
                 namingPreview: {},
                 namingMessage: '',
@@ -784,7 +793,7 @@
                         const data = await response.json();
                         if (!response.ok) throw new Error(data.error || 'Failed to load naming templates');
                         this.namingPresets = data.presets || {};
-                        this.namingTemplates = {...data.templates};
+                        this.namingTemplates = {integration_device_name: '', ...data.templates};
                         this.namingFields = data.allowed_fields || [];
                         this.namingPreset = data.preset || 'custom';
                         if (this.$refs.namingPresetSelect) {
@@ -800,7 +809,11 @@
                 selectNamingPreset() {
                     const preset = this.namingPresets[this.namingPreset];
                     if (preset?.templates) {
-                        this.namingTemplates = {...preset.templates};
+                        // Presets only cover HA's names; keep the Zigbee2MQTT template.
+                        this.namingTemplates = {
+                            ...preset.templates,
+                            integration_device_name: this.namingTemplates.integration_device_name || ''
+                        };
                     }
                     this.previewNamingTemplates();
                 },
@@ -843,7 +856,7 @@
                         const data = await response.json();
                         if (!response.ok) throw new Error(data.error || 'Failed to save templates');
                         this.namingPreset = data.preset || 'custom';
-                        this.namingTemplates = {...data.templates};
+                        this.namingTemplates = {integration_device_name: '', ...data.templates};
                         this.namingMessage = this.t('settings.templates_saved');
                         this.namingError = false;
                     } catch (error) {

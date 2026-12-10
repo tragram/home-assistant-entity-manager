@@ -349,23 +349,29 @@ async def _ensure_mqtt_bridge():
 async def _sync_z2m_name(device_registry, device_id: str, new_name: str) -> dict:
     """Gleicht den Z2M-friendly_name an den neuen HA-Namen an (nur Z2M-Geräte).
 
+    ``new_name`` is the HA device name; Z2M receives it rendered through the
+    optional integration device-name template (see
+    ``EntityRestructurer.generate_integration_device_name``).
+
     Nicht fatal: Ohne MQTT/Z2M oder bei Fehlern wird nur geloggt; der normale
     Rename läuft unabhängig weiter. Gibt einen Status fürs Reporting zurück.
     """
     try:
-        device_data = renamer_state["restructurer"].devices.get(device_id)
+        restructurer = renamer_state["restructurer"]
+        device_data = restructurer.devices.get(device_id)
         if not device_data:
             return {"synced": False, "supported": False, "error": None}
+        native_name = restructurer.generate_integration_device_name(device_id, new_name)
         mqtt_bridge = await _ensure_mqtt_bridge()
         bridge = build_bridge(device_registry, mqtt_bridge=mqtt_bridge)
-        res = await bridge.rename_native(device_data, new_name)
+        res = await bridge.rename_native(device_data, native_name)
         if not res.native_supported:
             return {"synced": False, "supported": False, "error": None}
         if res.success:
-            logger.info("Z2M name synced for %s -> '%s'", device_id, new_name)
-            return {"synced": True, "supported": True, "error": None}
+            logger.info("Z2M name synced for %s -> '%s'", device_id, native_name)
+            return {"synced": True, "supported": True, "error": None, "name": native_name}
         logger.warning("Z2M name sync failed for %s: %s", device_id, res.error)
-        return {"synced": False, "supported": True, "error": res.error}
+        return {"synced": False, "supported": True, "error": res.error, "name": native_name}
     except Exception as e:  # noqa: BLE001 - native sync must never block the rename
         logger.warning("Z2M name sync error for %s: %s", device_id, e)
         return {"synced": False, "supported": True, "error": str(e)}
@@ -3511,7 +3517,7 @@ async def _sync_z2m_name_request_async():
             return jsonify({"success": False, "supported": False, "message": "Not a Z2M device"}), 400
         if result.get("error"):
             return jsonify({"success": False, "error": result["error"]}), 500
-        return jsonify({"success": True, "synced": result.get("synced"), "name": ha_name})
+        return jsonify({"success": True, "synced": result.get("synced"), "name": result.get("name", ha_name)})
     finally:
         await ws.disconnect()
 
@@ -3666,7 +3672,8 @@ async def _get_hierarchy_async():
             # Z2M-Namens-Drift: Z2M-friendly_name vs. HA-Name (raw_name)
             z2m_ieee = extract_z2m_ieee(device_data)
             z2m_current = z2m_names.get(z2m_ieee) if z2m_ieee else None
-            z2m_drift = bool(z2m_ieee and z2m_current is not None and z2m_current != raw_name)
+            z2m_expected = restructurer.generate_integration_device_name(device_id, raw_name) if z2m_ieee else None
+            z2m_drift = bool(z2m_ieee and z2m_current is not None and z2m_current != z2m_expected)
 
             devices.append(
                 {
@@ -3685,7 +3692,8 @@ async def _get_hierarchy_async():
                     "disabled_by": device_data.get("disabled_by"),
                     "is_z2m": bool(z2m_ieee),
                     "z2m_current_name": z2m_current,  # aktueller Z2M-friendly_name (oder None)
-                    "z2m_drift": z2m_drift,  # True, wenn Z2M-Name != HA-Name
+                    "z2m_expected_name": z2m_expected,  # HA name through the integration template
+                    "z2m_drift": z2m_drift,  # True, wenn Z2M-Name != erwarteter Name
                 }
             )
 
@@ -3806,6 +3814,9 @@ def _render_naming_contexts(
         values = {field: str(context.get(field) or "") for field in allowed_fields}
         rendered = {}
         for key, template in templates.items():
+            if not template:  # an unset optional template, validated above
+                rendered[key] = ""
+                continue
             rendered[key] = manager.render_template(template, values, normalize=key == "entity_id")
         domain = values.get("domain") or "sensor"
         object_id = rendered["entity_id"] or normalize_name(values.get("entity_id", ""))

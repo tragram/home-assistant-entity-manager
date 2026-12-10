@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ha_client import HomeAssistantClient
 from hierarchy_manager import normalize_name
 from naming_overrides import NamingOverrides
-from naming_templates import NamingTemplates
+from naming_templates import INTEGRATION_DEVICE_NAME, NamingTemplates
 
 # Import new modules - optional for backward compatibility
 try:
@@ -483,6 +483,30 @@ class EntityRestructurer:
 
         ``base_name`` replaces the device part (the name without hierarchy).
         """
+        context = self._device_naming_context(device_id)
+        if base_name is not None:
+            context["device"] = base_name
+        return self.naming_templates.render("device_name", context)
+
+    def generate_integration_device_name(self, device_id: str, ha_name: Optional[str] = None) -> str:
+        """Return the name an integration that keeps its own names should use.
+
+        Zigbee2MQTT stores device names itself. With the optional integration
+        template (e.g. ``{area} {device}``) they can keep a hierarchy that HA's
+        own names drop; without it they simply mirror the HA name. ``ha_name``
+        defaults to the device's current HA name.
+        """
+        device = self.devices.get(device_id, {})
+        if ha_name is None:
+            ha_name = device.get("name_by_user") or device.get("name") or device.get("model") or ""
+        if not self.naming_templates.has_template(INTEGRATION_DEVICE_NAME):
+            return ha_name
+        context = self._device_naming_context(device_id)
+        context["device"] = self._base_device_name(ha_name, context)
+        return self.naming_templates.render(INTEGRATION_DEVICE_NAME, context) or ha_name
+
+    def _device_naming_context(self, device_id: str) -> Dict[str, str]:
+        """Return the naming context of a device, using its first entity if any."""
         entity_id = next(
             (entity_id for entity_id, entity in self.entities.items() if entity.get("device_id") == device_id),
             "",
@@ -511,9 +535,7 @@ class EntityRestructurer:
                 "model": device.get("model", ""),
                 "integration": "",
             }
-        if base_name is not None:
-            context["device"] = base_name
-        return self.naming_templates.render("device_name", context)
+        return context
 
     def generate_new_entity_id(
         self,
