@@ -411,6 +411,7 @@
     "hide_log": "Masquer le journal",
     "action_required": "Action requise",
     "action_required_hint": "Ces éléments utilisent encore l’ancien ID d’entité et n’ont pas pu être mis à jour automatiquement (par exemple des configurations YAML ou de packages). Modifiez-les manuellement, sinon ils ne fonctionneront plus.",
+    "warnings": "Avertissements",
     "action_kind_automation": "Automatisation",
     "action_kind_script": "Script",
     "action_kind_scene": "Scène",

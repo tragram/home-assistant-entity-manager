@@ -411,6 +411,7 @@
     "hide_log": "Ocultar registro",
     "action_required": "Acción necesaria",
     "action_required_hint": "Todavía usan el ID de entidad anterior y no se pudieron actualizar automáticamente (por ejemplo, configuraciones YAML o de paquetes). Edítalos manualmente o dejarán de funcionar.",
+    "warnings": "Advertencias",
     "action_kind_automation": "Automatización",
     "action_kind_script": "Script",
     "action_kind_scene": "Escena",

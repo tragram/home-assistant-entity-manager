@@ -221,3 +221,34 @@ def test_old_area_slug_in_entity_id_is_not_kept_as_suffix(tmp_path, original_nam
     assert run(r, item) == []
     if converges("home_assistant", item):
         assert run(r, {"base_name": "Vypínač"}) == []
+
+
+@pytest.mark.parametrize("has_entity_name", [True, False])
+@pytest.mark.parametrize("original_name", [None, ""])
+@pytest.mark.parametrize(
+    "device_name, entity_id, broken_name",
+    [
+        ("Strop - L", "update.c_1pp_kardio_strop_l_strop_l_c_1pp_kardio_strop_l", "Strop L c_1pp_kardio Strop L"),
+        ("Strop - R", "update.c_1pp_kardio_strop_r_c_1pp_kardio_c_1pp_kardio_strop_r",
+         "C 1Pp Kardio C 1Pp Kardio Strop R"),
+    ],
+)
+def test_reset_repairs_names_broken_by_earlier_renames(
+    tmp_path, has_entity_name, original_name, device_name, entity_id, broken_name
+) -> None:
+    """A stored name that only repeats hierarchy must not end up in the ID again."""
+    r = build(tmp_path, "home_assistant")
+    r.naming_templates.set_templates(
+        {"device_name": "{device}", "entity_name": "{entity}", "entity_id": "{area_id} {device} {entity}"}
+    )
+    r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
+    r.devices = {DEVICE: {"id": DEVICE, "name": "shelly1-ABC", "name_by_user": device_name, "area_id": "c_1pp_kardio"}}
+    r.entities = {entity_id: entity(entity_id, original_name, has_entity_name=has_entity_name, name=broken_name)}
+    item = {"base_name": device_name, "reset_entity_ids": True, "reset_entity_names": True}
+    expected = "update.c_1pp_kardio_" + device_name.replace(" - ", "_").lower()
+
+    run(r, item)
+
+    assert list(r.entities) == [expected]
+    assert r.entities[expected]["name"] is None
+    assert run(r, item) == []

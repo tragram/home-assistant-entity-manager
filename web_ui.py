@@ -32,6 +32,7 @@ from ha_client import HomeAssistantClient
 from ha_http import ha_client_session
 from ha_websocket import HomeAssistantWebSocket
 from hierarchy_manager import normalize_name
+from integration_bridge import extract_z2m_ieee
 from jobs import TERMINAL_STATES, JobStore, JobWorker, new_job
 from lovelace_updater import LovelaceUpdater
 from logging_config import configure_logging
@@ -363,6 +364,11 @@ async def _sync_z2m_name(device_registry, device_id: str, new_name: str) -> dict
             return {"synced": False, "supported": False, "error": None}
         native_name = restructurer.generate_integration_device_name(device_id, new_name)
         mqtt_bridge = await _ensure_mqtt_bridge()
+        ieee = extract_z2m_ieee(device_data)
+        if ieee and mqtt_bridge is not None:
+            current = (await mqtt_bridge.get_z2m_names()).get(ieee)
+            if current == native_name:
+                return {"synced": False, "supported": True, "error": None, "name": native_name, "unchanged": True}
         bridge = build_bridge(device_registry, mqtt_bridge=mqtt_bridge)
         res = await bridge.rename_native(device_data, native_name)
         if not res.native_supported:
@@ -392,6 +398,9 @@ async def load_areas_and_entities():
         logger.info("Loading states from Home Assistant...")
         states = await client.get_states()
         logger.info(f"Loaded {len(states)} states")
+        # The hierarchy's suggestions must see the same friendly names as the
+        # rename preview and job, or the two disagree on nameless entities.
+        renamer_state["states_by_id"] = {state["entity_id"]: state for state in states if "entity_id" in state}
 
         # Now connect WebSocket for structure data
         ws = HomeAssistantWebSocket(ws_url, token)
@@ -2707,7 +2716,10 @@ async def _preview_device_renames_async(items: list[dict[str, Any]]) -> Any:
             restructurer = renamer_state["restructurer"]
         states = await DependencyUpdater(os.getenv("HA_URL"), os.getenv("HA_TOKEN")).get_states()
         mappings = _suffix_mappings()
-        return jsonify({"devices": [_preview_device_rename(restructurer, item, states, mappings) for item in items]})
+        z2m_names = await _z2m_names()
+        return jsonify(
+            {"devices": [_preview_device_rename(restructurer, item, states, mappings, z2m_names) for item in items]}
+        )
     except Exception as error:  # noqa: BLE001 - report the failure to the review dialog
         logger.exception("Device rename preview failed")
         return jsonify({"error": str(error)}), 500
@@ -2718,8 +2730,13 @@ def _preview_device_rename(
     item: dict[str, Any],
     states: list[dict[str, Any]],
     suffix_mappings: dict[str, str],
+    z2m_names: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
-    """Plan one device rename without writing anything to Home Assistant."""
+    """Plan one device rename without writing anything to Home Assistant.
+
+    ``z2m_names`` maps Zigbee2MQTT IEEE addresses to their current names; Z2M
+    devices then report the name the rename job will give them.
+    """
     device_id = item["device_id"]
     device = restructurer.devices.get(device_id)
     if device is None:
@@ -2765,13 +2782,33 @@ def _preview_device_rename(
                 and not _entity_registry_name_matches(entity_info, None),
             }
         )
-    return {
+    result = {
         "device_id": device_id,
         "current_name": current_name,
         "new_name": new_name,
         "device_changed": device_changed,
         "entities": entities,
     }
+    ieee = extract_z2m_ieee(device)
+    if ieee and z2m_names and ieee in z2m_names:
+        current_z2m = z2m_names[ieee]
+        # Mirrors the job: no Z2M rename after a reset that falls back to the model.
+        if item.get("reset_device_name") and not device.get("name"):
+            new_z2m = current_z2m
+        else:
+            new_z2m = simulated.generate_integration_device_name(device_id, new_name)
+        result["z2m"] = {"current_name": current_z2m, "new_name": new_z2m, "changed": new_z2m != current_z2m}
+    return result
+
+
+async def _z2m_names() -> dict[str, str]:
+    """Return the cached Zigbee2MQTT names; empty without MQTT."""
+    try:
+        mqtt_bridge = await _ensure_mqtt_bridge()
+        return await mqtt_bridge.get_z2m_names() if mqtt_bridge is not None else {}
+    except Exception as error:  # noqa: BLE001 - Z2M must never block a preview
+        logger.warning("Z2M name fetch failed: %s", error)
+        return {}
 
 
 def _user_suffix_mapping(mappings: dict[str, str], base_name: str, domain: str) -> Optional[str]:
@@ -2984,7 +3021,15 @@ def _capture_device_entity_names(
         if user_name is not None:
             names[entity_id] = EntityRestructurer.strip_entity_hierarchy(
                 user_name,
-                (raw_device_name, context.get("area", ""), context.get("device", ""), device.get("name") or ""),
+                (
+                    raw_device_name,
+                    context.get("floor", ""),
+                    context.get("area", ""),
+                    context.get("device", ""),
+                    device.get("name") or "",
+                    context.get("area_id", ""),
+                    context.get("floor_id", ""),
+                ),
             )
         else:
             names[entity_id] = context["entity"]
@@ -3012,9 +3057,12 @@ def _capture_native_entity_names(
     names = {}
     for entity_id in scope:
         entity_info = restructurer.entities[entity_id]
-        if entity_info.get("has_entity_name") and entity_info.get("original_name") is None:
-            # HA's entity-name model with no native name: the device's main
-            # entity, whose name is just the device name.
+        if not entity_info.get("original_name") and (
+            entity_info.get("has_entity_name") or entity_info.get("name") is not None
+        ):
+            # No native name: the device's main entity, named like the device.
+            # HA's friendly name cannot tell otherwise while it shows a user
+            # override, which a reset ignores.
             names[entity_id] = ""
             continue
         device_kwargs = {} if entity_info.get("device_id") == device_id else {"device_id": device_id}
@@ -3213,11 +3261,12 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
         if not success:
             raise RuntimeError("Failed to rename device in Home Assistant")
 
-        # Align the Z2M friendly name with a new user-chosen name (Z2M devices
-        # only, non-fatal). A reset is skipped: HA's integration name of a Z2M
-        # device already is its Z2M name, and when HA has none the fallback is
-        # the model, which must never be pushed to Z2M as a device name.
-        if device_name_changed and not reset_device_name:
+        # Align the Z2M friendly name with the (new) HA name through the
+        # integration template (Z2M devices only, non-fatal, skipped when Z2M
+        # already has it). Also without an HA rename, so a batch fixes drift.
+        # After a reset without an integration name HA falls back to the
+        # model, which must never be pushed to Z2M as a device name.
+        if not (reset_device_name and not device_info.get("name")):
             z2m_sync = await _sync_z2m_name(device_registry, device_id, new_name)
         else:
             z2m_sync = {"synced": False, "supported": False, "error": None}
@@ -3575,6 +3624,7 @@ async def _get_hierarchy_async():
     try:
         await load_areas_and_entities()
         restructurer = renamer_state["restructurer"]
+        states_by_id = renamer_state.get("states_by_id", {})
 
         # Build orphan lookup from entities_by_area (where is_orphan is detected)
         orphan_entities = set()
@@ -3604,8 +3654,6 @@ async def _get_hierarchy_async():
             )
 
         # Z2M-friendly_names einmal lesen (für Drift-Erkennung); leer ohne MQTT/Z2M.
-        from integration_bridge import extract_z2m_ieee
-
         z2m_names = {}
         try:
             mqtt_bridge = await _ensure_mqtt_bridge()
@@ -3712,7 +3760,8 @@ async def _get_hierarchy_async():
             user_name = entity_data.get("name")
             original_name = _effective_registry_name(entity_data)
 
-            entity_context = restructurer.build_naming_context(entity_id, entity_data)
+            entity_state = states_by_id.get(entity_id, entity_data)
+            entity_context = restructurer.build_naming_context(entity_id, entity_state)
             native_base_name = entity_context["entity"]
             if user_name is not None:
                 raw_device_name = (
@@ -3723,13 +3772,21 @@ async def _get_hierarchy_async():
                 area_name = restructurer.areas.get(area_id, {}).get("name", "") if area_id else ""
                 user_base_name = restructurer.strip_entity_hierarchy(
                     user_name,
-                    (raw_device_name, area_name, entity_context["device"], device_data.get("name") or ""),
+                    (
+                        raw_device_name,
+                        entity_context["floor"],
+                        area_name,
+                        entity_context["device"],
+                        device_data.get("name") or "",
+                        entity_context["area_id"],
+                        entity_context["floor_id"],
+                    ),
                 )
             else:
                 user_base_name = None
             base_name = user_base_name if user_base_name is not None else native_base_name
 
-            suggested_entity_id, suggested_entity_name = restructurer.generate_new_entity_id(entity_id, entity_data)
+            suggested_entity_id, suggested_entity_name = restructurer.generate_new_entity_id(entity_id, entity_state)
 
             entities.append(
                 {

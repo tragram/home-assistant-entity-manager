@@ -2357,6 +2357,14 @@
                                         <span class="font-medium" x-text="t('device.new_name')">New name</span>:
                                         <span x-text="row.new_name"></span>
                                     </div>
+                                    <div x-show="row.z2m" class="text-xs mt-0.5 truncate"
+                                         :class="row.z2m?.changed ? 'text-blue-700' : 'text-gray-400'">
+                                        <span class="font-medium">Zigbee2MQTT</span>:
+                                        <template x-if="row.z2m?.changed">
+                                            <span><span x-text="row.z2m.current_name"></span> → <span x-text="row.z2m.new_name"></span></span>
+                                        </template>
+                                        <span x-show="!row.z2m?.changed" x-text="row.z2m?.current_name"></span>
+                                    </div>
                                 </div>
                                 <button @click="row.preview_open = !row.preview_open"
                                         class="btn btn-ghost btn-sm"
@@ -2459,13 +2467,37 @@
                     <template x-if="isJobTerminal(jobPanel.job) && jobPanel.kind === 'rename_devices' && jobPanel.job?.result?.devices">
                         <div class="mb-3 max-h-48 overflow-y-auto border rounded-lg divide-y">
                             <template x-for="device in jobPanel.job.result.devices" :key="device.device_id">
-                                <div class="px-3 py-2 flex items-center justify-between gap-3 text-sm">
-                                    <span class="truncate" x-text="device.new_name"></span>
-                                    <span class="badge"
-                                          :class="device.status === 'completed' ? 'badge-green' : (device.status === 'warning' ? 'badge-amber' : 'badge-red')"
-                                          x-text="t('batch_rename.status_' + device.status)"></span>
+                                <div class="px-3 py-2 text-sm">
+                                    <div class="flex items-center justify-between gap-3">
+                                        <span class="truncate" x-text="device.new_name"></span>
+                                        <span class="badge"
+                                              :class="device.status === 'completed' ? 'badge-green' : (device.status === 'warning' ? 'badge-amber' : 'badge-red')"
+                                              x-text="t('batch_rename.status_' + device.status)"></span>
+                                    </div>
+                                    <!-- Why a device failed or has warnings -->
+                                    <ul x-show="deviceJobIssues(device).length" class="mt-1 space-y-0.5 text-xs break-all"
+                                        :class="device.status === 'failed' ? 'text-red-700' : 'text-amber-800'">
+                                        <template x-for="(issue, i) in deviceJobIssues(device)" :key="i">
+                                            <li x-text="issue"></li>
+                                        </template>
+                                    </ul>
                                 </div>
                             </template>
+                        </div>
+                    </template>
+
+                    <!-- Warnings of a single device rename (failed entities, Zigbee2MQTT) -->
+                    <template x-if="isJobTerminal(jobPanel.job) && jobPanel.kind === 'rename_device' && deviceJobIssues(jobPanel.job?.result).length">
+                        <div class="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                            <div class="flex items-center gap-1 text-sm font-semibold text-amber-900">
+                                <i class="ri-alert-line"></i>
+                                <span x-text="`${t('jobs.warnings')} (${deviceJobIssues(jobPanel.job.result).length})`"></span>
+                            </div>
+                            <ul class="mt-2 max-h-48 overflow-y-auto space-y-1 text-xs text-amber-900 break-all">
+                                <template x-for="(issue, i) in deviceJobIssues(jobPanel.job.result)" :key="i">
+                                    <li x-text="issue"></li>
+                                </template>
+                            </ul>
                         </div>
                     </template>
 
@@ -4369,6 +4401,7 @@
                                 ...row,
                                 new_name: preview.new_name ?? row.current_name,
                                 device_changed: preview.device_changed === true,
+                                z2m: preview.z2m || null,
                                 preview_error: preview.error || '',
                                 planned_entities: planned,
                                 entity_changes: planned.filter(entity => entity.changed),
@@ -4418,7 +4451,7 @@
                         // The server applies the worker's own change test, which
                         // also counts clearing an override that matches the
                         // integration name.
-                        row.has_changes = row.device_changed || row.entity_changes.length > 0;
+                        row.has_changes = row.device_changed || row.entity_changes.length > 0 || row.z2m?.changed === true;
                     }
                 },
 
@@ -5777,7 +5810,8 @@
                     // stays visible (no toast — the panel already shows it).
                     // Batch summaries and manual follow-ups must stay visible.
                     const keepResultSummary = this.jobPanel.kind === 'rename_devices' ||
-                        this.jobActionItems(finished).length > 0;
+                        this.jobActionItems(finished).length > 0 ||
+                        (this.jobPanel.kind === 'rename_device' && this.deviceJobIssues(finished?.result).length > 0);
                     if (finished && !this.jobFailed(finished) && !keepResultSummary) this.closeJobPanel();
                     if (cb) await cb(finished);
                 },
@@ -5796,6 +5830,19 @@
 
                 jobActionItems(job) {
                     return job?.result?.action_required || [];
+                },
+                // Readable reasons for a device rename's failure or warnings.
+                // Accepts a batch result entry or a single rename job's result.
+                deviceJobIssues(entry) {
+                    if (!entry) return [];
+                    const issues = [];
+                    if (entry.status === 'failed' && entry.error) issues.push(entry.error);
+                    const result = entry.result || entry;
+                    for (const failure of result.entity_errors || []) {
+                        issues.push(`${failure.old_entity_id} → ${failure.new_entity_id}: ${failure.error}`);
+                    }
+                    if (result.z2m_failed) issues.push(`Zigbee2MQTT: ${result.z2m_failed}`);
+                    return issues;
                 },
                 // Direct (non-job) renames report follow-ups in their response;
                 // show them in the same panel as a finished job.
