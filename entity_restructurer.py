@@ -369,6 +369,9 @@ class EntityRestructurer:
             # The integration's own device name too: integrations without HA's
             # entity-name model prefix their names with it ("Controller Power").
             (raw_device_name, partial_context["area"], device_name, device.get("name") or ""),
+            # Registry IDs keep the slug of the name an area or floor was
+            # created with, which old entity IDs often still contain.
+            (area_id, floor_id),
         )
         return {key: str(value or "") for key, value in partial_context.items()}
 
@@ -413,8 +416,17 @@ class EntityRestructurer:
         override: Optional[Dict[str, Any]],
         device_class: str,
         prefixes: Tuple[str, ...],
+        id_prefixes: Tuple[str, ...] = (),
     ) -> str:
-        """Return the entity-specific name supplied by Home Assistant."""
+        """Return the entity-specific name supplied by Home Assistant.
+
+        ``prefixes`` are hierarchy names (device, area) that may lead a name;
+        ``id_prefixes`` are registry IDs that only match in slug form.
+        """
+        slug_prefixes = tuple(
+            dict.fromkeys(normalize_name(prefix) for prefix in prefixes + id_prefixes if prefix and prefix.strip())
+        )
+        slug_prefixes = tuple(prefix for prefix in slug_prefixes if prefix)
         candidates = (
             override.get("name") if override else None,
             registry.get("original_name"),
@@ -428,23 +440,32 @@ class EntityRestructurer:
             # name of their main entity. Treat it as an empty entity suffix;
             # otherwise a reset repeatedly produces "Device Device" IDs and
             # immediately proposes the same rename again after reloading.
-            return self.strip_entity_hierarchy(name, prefixes)
+            name = self.strip_entity_hierarchy(name, prefixes)
+            # A name that is just an old area or device name in another
+            # spelling ("C - 1PP - Kardio" for area ID c_1pp_kardio) as well.
+            return "" if normalize_name(name) in slug_prefixes else name
 
         name = state.get("attributes", {}).get("friendly_name")
         if name is not None:
             name = self.strip_entity_hierarchy(name, prefixes)
+            if normalize_name(name) in slug_prefixes:
+                name = ""
             if name:
                 return name
 
             # Integrations without native entity names may expose only the
             # device name. Preserve their existing object-ID suffix.
             object_id = entity_id.partition(".")[2]
-            for prefix in filter(None, prefixes):
-                normalized_prefix = normalize_name(prefix)
-                if object_id == normalized_prefix:
-                    object_id = ""
-                elif normalized_prefix and object_id.startswith(normalized_prefix + "_"):
-                    object_id = object_id[len(normalized_prefix) + 1 :]
+            changed = True
+            while object_id and changed:
+                changed = False
+                for prefix in slug_prefixes:
+                    if object_id == prefix:
+                        object_id = ""
+                        break
+                    if object_id.startswith(prefix + "_"):
+                        object_id = object_id[len(prefix) + 1 :]
+                        changed = True
             if object_id and not registry.get("has_entity_name"):
                 return object_id.replace("_", " ").title()
             return ""

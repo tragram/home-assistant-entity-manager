@@ -80,7 +80,8 @@ def states_for(r):
         if info.get("has_entity_name") and device_name:
             friendly = f"{device_name} {name}" if name else device_name
         else:
-            friendly = name or entity_id.partition(".")[2].replace("_", " ")
+            # Nameless legacy entities of a device show its name (seen in practice).
+            friendly = name or device_name or entity_id.partition(".")[2].replace("_", " ")
         states.append({"entity_id": entity_id, "attributes": {"friendly_name": friendly}})
     return states
 
@@ -186,3 +187,37 @@ def test_plain_device_rename_afterwards_changes_nothing(tmp_path, preset, item) 
         r.build_naming_context("switch.main_unit" if "switch.main_unit" in r.entities else next(iter(r.entities)), {}),
     )
     assert run(r, {"base_name": base}) == []
+
+
+@pytest.mark.parametrize("original_name", [None, "C - 1PP - Kardio"])
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"base_name": "Vypínač"},
+        {"base_name": "Vypínač", "reset_entity_names": True},
+        {"base_name": "Vypínač", "reset_entity_ids": True},
+    ],
+)
+def test_old_area_slug_in_entity_id_is_not_kept_as_suffix(tmp_path, original_name, item) -> None:
+    """A legacy main entity whose object ID is just the area ID gets an empty suffix.
+
+    The area was created as "C - 1PP - Kardio" (ID c_1pp_kardio) and later
+    renamed to "Kardio"; the entity ID template uses ``{area_id}``.
+    """
+    r = build(tmp_path, "home_assistant")
+    r.naming_templates.set_templates(
+        {"device_name": "{device}", "entity_name": "{entity}", "entity_id": "{area_id} {device} {entity}"}
+    )
+    r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
+    r.devices = {
+        DEVICE: {"id": DEVICE, "name": "Shelly Plus 1", "name_by_user": "C - 1PP - Kardio - Vypínač",
+                 "area_id": "c_1pp_kardio"}
+    }
+    r.entities = {"switch.c_1pp_kardio": entity("switch.c_1pp_kardio", original_name, has_entity_name=False)}
+
+    run(r, item)
+
+    assert list(r.entities) == ["switch.c_1pp_kardio_vypinac"]
+    assert run(r, item) == []
+    if converges("home_assistant", item):
+        assert run(r, {"base_name": "Vypínač"}) == []
