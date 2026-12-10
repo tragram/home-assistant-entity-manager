@@ -361,7 +361,7 @@ def test_device_rename_reset_clears_device_name_override(monkeypatch) -> None:
     async def fake_sync(*args) -> dict:
         return {"supported": False, "synced": False}
 
-    def fake_plan(*args) -> list:
+    def fake_plan(*args, **kwargs) -> list:
         plan_args.append(args)
         return [("light.hall_lamp", "light.hue_lamp", None)]
 
@@ -727,10 +727,11 @@ def test_device_rename_updates_dashboards_when_dependency_update_fails(monkeypat
     monkeypatch.setattr(web_ui, "init_client", fake_init_client)
     monkeypatch.setattr(web_ui, "_sync_z2m_name", fake_sync)
     monkeypatch.setattr(web_ui, "_capture_device_entity_names", lambda *args: {"light.old_lamp": ""})
+    monkeypatch.setattr(web_ui, "_capture_native_entity_names", lambda *args: {"light.old_lamp": ""})
     monkeypatch.setattr(
         web_ui,
         "_plan_device_entity_changes",
-        lambda *args: [("light.old_lamp", "light.new_lamp", "Lamp")],
+        lambda *args, **kwargs: [("light.old_lamp", "light.new_lamp", "Lamp")],
     )
 
     result = asyncio.run(

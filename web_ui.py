@@ -4,6 +4,7 @@ Web UI für Home Assistant Entity Renamer - Add-on Version
 """
 
 import asyncio
+import copy
 from datetime import datetime, timezone
 import ipaddress
 import json
@@ -2721,7 +2722,7 @@ def _preview_device_rename(
     current_name = device.get("name_by_user") or device.get("name") or device.get("model") or ""
     if item.get("reset_device_name"):
         new_name = device.get("name") or device.get("model") or ""
-        device_changed = device.get("name_by_user") is not None
+        device_changed = _device_has_visible_override(device)
         simulated = restructurer.with_device_name(device_id, None)
     else:
         new_name = restructurer.generate_device_name(device_id, item.get("base_name") or "")
@@ -2739,6 +2740,7 @@ def _preview_device_rename(
         item.get("reset_entity_names") is True,
         item.get("entity_suffixes") or {},
         suffix_mappings,
+        native_entity_names=_capture_native_entity_names(restructurer, device_id, states),
     )
     entities = []
     for old_id, new_id, new_friendly_name in changes:
@@ -2753,7 +2755,8 @@ def _preview_device_rename(
                 # The worker's own skip test, so the preview lists exactly
                 # the entities it will touch.
                 "changed": new_id != old_id or not _entity_registry_name_matches(entity_info, new_friendly_name),
-                "clears_override": new_friendly_name is None and entity_info.get("name") is not None,
+                "clears_override": new_friendly_name is None
+                and not _entity_registry_name_matches(entity_info, None),
             }
         )
     return {
@@ -2806,21 +2809,28 @@ def _plan_device_entity_changes(
     reset_entity_names: bool = False,
     entity_suffixes: Optional[dict[str, str]] = None,
     suffix_mappings: Optional[dict[str, str]] = None,
+    native_entity_names: Optional[dict[str, str]] = None,
 ) -> list[tuple[str, str, Optional[str]]]:
     """Generate template-based entity changes for a renamed device.
 
     The entity suffix is chosen in this order: an explicit edit from the UI
-    (``entity_suffixes``); on a reset, the integration's native name; otherwise
-    the suffix captured before the device changed, translated through the
-    user's learned ``suffix_mappings``.
+    (``entity_suffixes``); on a reset, the integration's native name (translated
+    through the user's learned ``suffix_mappings`` unless entity names are
+    reset too); otherwise the suffix captured before the device changed, also
+    translated through ``suffix_mappings``.
 
     With ``reset_entity_names`` every entity's registry name override is
     removed (``None``), so HA shows the integration-provided name again.
+
+    ``native_entity_names`` must be captured before the device changes (see
+    ``_capture_native_entity_names``): afterwards, current friendly names no
+    longer start with the device name and cannot be stripped reliably.
     """
     states_by_id = {state["entity_id"]: state for state in states}
     preserved_entity_names = preserved_entity_names or {}
     preserved_user_names = preserved_user_names or {}
     entity_suffixes = entity_suffixes or {}
+    native_entity_names = native_entity_names or {}
     use_native_names = reset_entity_ids or reset_entity_names
     changes = []
     for entity_id in _device_entity_scope(restructurer, device_id):
@@ -2834,7 +2844,14 @@ def _plan_device_entity_changes(
         if explicit_edit:
             suffix: Optional[str] = entity_suffixes[entity_id]
         elif use_native_names:
-            suffix = None
+            suffix = native_entity_names.get(entity_id)
+            if not reset_entity_names and suffix is not None:
+                # Recreating IDs follows the user's naming setup, learned
+                # translations included; a name reset goes back to the
+                # integration's names on purpose.
+                mapped = _user_suffix_mapping(suffix_mappings or {}, suffix, entity_id.partition(".")[0])
+                if mapped is not None:
+                    suffix = mapped
         else:
             suffix = preserved_entity_names.get(entity_id)
             if suffix is None:
@@ -2856,6 +2873,12 @@ def _plan_device_entity_changes(
     return changes
 
 
+def _device_has_visible_override(device: dict[str, Any]) -> bool:
+    """Return whether clearing ``name_by_user`` would change the device's name."""
+    name_by_user = device.get("name_by_user")
+    return name_by_user is not None and name_by_user != (device.get("name") or device.get("model") or "")
+
+
 def _effective_registry_name(entity_info: dict[str, Any], fallback: str = "") -> str:
     """Return HA's effective entity name without treating ``""`` as missing."""
     user_name = entity_info.get("name")
@@ -2869,12 +2892,14 @@ def _entity_registry_name_matches(entity_info: dict[str, Any], desired_name: Opt
     """Return whether HA already stores the requested entity-name state.
 
     ``None`` removes the user override and falls back to the integration name.
+    An override identical to that name changes nothing visible, so it counts as
+    already matching instead of listing a rename that leaves everything as is.
     ``""`` is an explicit blank override, used for a main entity with no
     entity-specific suffix. Those states are deliberately not equivalent.
     """
     user_name = entity_info.get("name")
     if desired_name is None:
-        return user_name is None
+        return user_name is None or user_name == entity_info.get("original_name")
     if user_name is not None:
         return desired_name == user_name
     if desired_name == "":
@@ -2953,10 +2978,43 @@ def _capture_device_entity_names(
         if user_name is not None:
             names[entity_id] = EntityRestructurer.strip_entity_hierarchy(
                 user_name,
-                (raw_device_name, context.get("area", ""), context.get("device", "")),
+                (raw_device_name, context.get("area", ""), context.get("device", ""), device.get("name") or ""),
             )
         else:
             names[entity_id] = context["entity"]
+    return names
+
+
+def _capture_native_entity_names(
+    restructurer: EntityRestructurer,
+    device_id: str,
+    states: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Capture the integration-provided entity suffixes for a reset.
+
+    Must run while the registry still shows the current device name: HA's
+    friendly names start with it, so that is the only name that strips them.
+    User overrides are ignored, because a reset falls back to the native name.
+    """
+    scope = _device_entity_scope(restructurer, device_id)
+    native = copy.copy(restructurer)
+    native.entities = {
+        **restructurer.entities,
+        **{entity_id: {**restructurer.entities[entity_id], "name": None} for entity_id in scope},
+    }
+    states_by_id = {state["entity_id"]: state for state in states}
+    names = {}
+    for entity_id in scope:
+        entity_info = restructurer.entities[entity_id]
+        if entity_info.get("has_entity_name") and entity_info.get("original_name") is None:
+            # HA's entity-name model with no native name: the device's main
+            # entity, whose name is just the device name.
+            names[entity_id] = ""
+            continue
+        device_kwargs = {} if entity_info.get("device_id") == device_id else {"device_id": device_id}
+        names[entity_id] = native.build_naming_context(
+            entity_id, states_by_id.get(entity_id, {}), **device_kwargs
+        )["entity"]
     return names
 
 
@@ -3126,6 +3184,7 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
             cached_states,
         )
         preserved_user_names = _capture_device_user_names(renamer_state["restructurer"], device_id)
+        native_entity_names = _capture_native_entity_names(renamer_state["restructurer"], device_id, cached_states)
 
         device_registry = DeviceRegistry(ws)
         device_info = getattr(renamer_state["restructurer"], "devices", {}).get(device_id, {})
@@ -3133,7 +3192,7 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
             # Remove the user's override instead of writing a new one; HA then
             # shows the integration's name, which is also used for the entities.
             new_name = device_info.get("name") or device_info.get("model") or new_name
-            device_name_changed = not device_info or device_info.get("name_by_user") is not None
+            device_name_changed = not device_info or _device_has_visible_override(device_info)
             requested_device_name = None
         else:
             current_device_name = (
@@ -3186,6 +3245,7 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
             reset_entity_names,
             entity_suffixes,
             _suffix_mappings(),
+            native_entity_names=native_entity_names,
         )
 
         total = len(entity_changes)
@@ -3655,7 +3715,7 @@ async def _get_hierarchy_async():
                 area_name = restructurer.areas.get(area_id, {}).get("name", "") if area_id else ""
                 user_base_name = restructurer.strip_entity_hierarchy(
                     user_name,
-                    (raw_device_name, area_name, entity_context["device"]),
+                    (raw_device_name, area_name, entity_context["device"], device_data.get("name") or ""),
                 )
             else:
                 user_base_name = None

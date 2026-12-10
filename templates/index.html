@@ -2867,6 +2867,13 @@
     </div>
 
     <script>
+        // Entities grouped by device. Kept outside the Alpine component so the
+        // cache itself is not reactive; it is rebuilt whenever the entity array
+        // is replaced or changes length. Without it, every device row scanned all
+        // entities, which made device switching quadratic on large installs.
+        const deviceEntityIndex = { source: null, length: -1, map: new Map() };
+        const NO_ENTITIES = Object.freeze([]);
+
         function entityManager() {
             return {
                 // State
@@ -3283,7 +3290,7 @@
                                     return true;
                                 }
                                 // Check if any entities need renaming
-                                let deviceEntities = this.hierarchy.entities.filter(e => e.device_id === device.id);
+                                let deviceEntities = this.entitiesForDevice(device.id);
                                 if (!this.showDisabled) {
                                     deviceEntities = deviceEntities.filter(e => !e.disabled_by);
                                 }
@@ -3432,7 +3439,7 @@
                                 return true;
                             }
                             // Check if any entities need renaming
-                            let deviceEntities = this.hierarchy.entities.filter(e => e.device_id === d.id);
+                            let deviceEntities = this.entitiesForDevice(d.id);
                             // Apply same filters as entity list
                             if (!this.showDisabled) {
                                 deviceEntities = deviceEntities.filter(e => !e.disabled_by);
@@ -3505,6 +3512,25 @@
                 expandedBrokenRef: null,
                 searchQuery: {},
                 allEntitiesForSearch: [],
+
+                entitiesForDevice(deviceId) {
+                    const entities = this.hierarchy.entities;
+                    const length = entities.length;
+                    const source = Alpine.raw(entities);
+                    if (deviceEntityIndex.source !== source || deviceEntityIndex.length !== length) {
+                        const map = new Map();
+                        for (const entity of entities) {
+                            if (!entity.device_id) continue;
+                            let list = map.get(entity.device_id);
+                            if (!list) map.set(entity.device_id, list = []);
+                            list.push(entity);
+                        }
+                        deviceEntityIndex.source = source;
+                        deviceEntityIndex.length = length;
+                        deviceEntityIndex.map = map;
+                    }
+                    return deviceEntityIndex.map.get(deviceId) || NO_ENTITIES;
+                },
 
                 // Computed: Entities without device in selected area
                 get entitiesWithoutDevice() {
@@ -3604,7 +3630,7 @@
                         }
                     } else {
                         // Physical device
-                        entities = this.hierarchy.entities.filter(e => e.device_id === this.selectedDevice);
+                        entities = [...this.entitiesForDevice(this.selectedDevice)];
                     }
 
                     // Apply filters
@@ -4534,7 +4560,7 @@
 
                 // Get device entity count
                 getDeviceEntityCount(deviceId) {
-                    return this.hierarchy.entities.filter(e => e.device_id === deviceId).length;
+                    return this.entitiesForDevice(deviceId).length;
                 },
 
                 // Get device display name (full name with area prefix)
@@ -4631,11 +4657,13 @@
 
                     this.resetPreviewing = true;
                     try {
-                        const entities = this.hierarchy.entities.filter(entity => entity.device_id === this.selectedDevice);
+                        const entities = [...this.entitiesForDevice(this.selectedDevice)];
                         const deviceBase = (this.devicePreviewBaseName ?? this.selectedDeviceData.base_name ?? '').trim();
                         const contexts = entities.map(entity => {
                             const nativeSuffix = entity.native_base_name ?? entity.base_name ?? '';
-                            const context = this.entityNamingContext(entity, nativeSuffix);
+                            // Same as the rename job: an ID reset applies learned translations.
+                            const mapped = this.getUserSuffixMapping(nativeSuffix, entity.id.split('.')[0]);
+                            const context = this.entityNamingContext(entity, mapped ?? nativeSuffix);
                             context.device = deviceBase;
                             return context;
                         });
@@ -5022,17 +5050,8 @@
                     }
 
                     // Check entities (respecting showDisabled filter)
-                    const visibleEntities = this.hierarchy.entities
-                        .filter(e => e.device_id === device.id)
-                        .filter(e => this.showDisabled || !e.disabled_by);
-
-                    const needsRename = visibleEntities.filter(e => this.entityNeedsRename(e));
-
-                    if (needsRename.length > 0) {
-                        return true;
-                    }
-
-                    return false;
+                    return this.entitiesForDevice(device.id)
+                        .some(e => (this.showDisabled || !e.disabled_by) && this.entityNeedsRename(e));
                 },
 
                 // Check if any device/entity in an area needs renaming

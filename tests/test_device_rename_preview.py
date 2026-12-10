@@ -131,6 +131,71 @@ def test_preview_resets_device_and_entity_names(restructurer) -> None:
     assert result["entities"][0]["clears_override"] is True
 
 
+MAIN_SWITCH = "switch.living_room_kitchen_light"
+
+
+def add_main_switch(restructurer) -> list:
+    """Add a main entity (no native name) to a device the user renamed "Kitchen light"."""
+    restructurer.devices["device-1"]["name_by_user"] = "Kitchen light"
+    restructurer.entities = {
+        **restructurer.entities,
+        MAIN_SWITCH: {
+            "id": "registry-2",
+            "entity_id": MAIN_SWITCH,
+            "device_id": "device-1",
+            "platform": "example",
+            "original_name": None,
+            "has_entity_name": True,
+        },
+    }
+    # HA's friendly name of a main entity is the current device name.
+    return [{"entity_id": MAIN_SWITCH, "attributes": {"friendly_name": "Kitchen light"}}]
+
+
+@pytest.mark.parametrize(
+    "item, expected_id",
+    [
+        ({"reset_device_name": True}, "switch.living_room_controller"),
+        ({"reset_device_name": True, "reset_entity_names": True}, "switch.living_room_controller"),
+        ({"reset_entity_ids": True, "base_name": "Lamp"}, "switch.living_room_lamp"),
+        ({"reset_entity_names": True, "base_name": "Lamp"}, "switch.living_room_lamp"),
+    ],
+)
+def test_reset_keeps_main_entity_suffix_empty(restructurer, item, expected_id) -> None:
+    """The old device name in the friendly name must not become an entity suffix."""
+    states = add_main_switch(restructurer)
+
+    result = web_ui._preview_device_rename(restructurer, {"device_id": "device-1", **item}, states, {})
+
+    [switch] = [entity for entity in result["entities"] if entity["old_id"] == MAIN_SWITCH]
+    assert switch["new_id"] == expected_id
+
+
+def test_worker_plan_uses_names_captured_before_device_rename(restructurer) -> None:
+    """The worker plans after reloading the renamed device but with older states."""
+    states = add_main_switch(restructurer)
+    native = web_ui._capture_native_entity_names(restructurer, "device-1", states)
+    renamed = restructurer.with_device_name("device-1", None)
+
+    changes = web_ui._plan_device_entity_changes(
+        renamed, "device-1", states, reset_entity_ids=True, native_entity_names=native
+    )
+
+    assert dict((old, new) for old, new, _name in changes)[MAIN_SWITCH] == "switch.living_room_controller"
+
+
+def test_reset_ignores_override_identical_to_integration_name(restructurer) -> None:
+    """Clearing an override equal to the native name changes nothing and is not listed."""
+    restructurer.entities[SENSOR]["name"] = "Temperature"
+    restructurer.devices["device-1"]["name_by_user"] = "Controller"
+
+    result = preview(restructurer, reset_device_name=True, reset_entity_names=True)
+
+    assert result["device_changed"] is False
+    assert result["entities"][0]["changed"] is False
+    assert result["entities"][0]["clears_override"] is False
+
+
 def test_preview_includes_helpers_wrapping_device_entities(restructurer) -> None:
     """Device-less helpers that the worker renames are part of the preview."""
     restructurer.entities = {

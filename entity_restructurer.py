@@ -366,7 +366,9 @@ class EntityRestructurer:
             state_info,
             entity_override,
             device_class,
-            (raw_device_name, partial_context["area"], device_name),
+            # The integration's own device name too: integrations without HA's
+            # entity-name model prefix their names with it ("Controller Power").
+            (raw_device_name, partial_context["area"], device_name, device.get("name") or ""),
         )
         return {key: str(value or "") for key, value in partial_context.items()}
 
