@@ -405,6 +405,14 @@
     "failed": "Fehlgeschlagen",
     "close": "Schließen",
     "show_log": "Log anzeigen",
-    "hide_log": "Log ausblenden"
+    "hide_log": "Log ausblenden",
+    "action_required": "Handlungsbedarf",
+    "action_required_hint": "Diese verwenden noch die alte Entity-ID und konnten nicht automatisch angepasst werden (z. B. YAML- oder Package-Konfigurationen). Bitte manuell bearbeiten, sonst funktionieren sie nicht mehr.",
+    "action_kind_automation": "Automatisierung",
+    "action_kind_script": "Skript",
+    "action_kind_scene": "Szene",
+    "action_kind_group": "Gruppe",
+    "action_kind_dashboard": "Dashboard",
+    "action_kind_error": "Nicht geprüft"
   }
 }

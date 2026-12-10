@@ -405,6 +405,14 @@
     "failed": "Fallido",
     "close": "Cerrar",
     "show_log": "Mostrar registro",
-    "hide_log": "Ocultar registro"
+    "hide_log": "Ocultar registro",
+    "action_required": "Acción necesaria",
+    "action_required_hint": "Todavía usan el ID de entidad anterior y no se pudieron actualizar automáticamente (por ejemplo, configuraciones YAML o de paquetes). Edítalos manualmente o dejarán de funcionar.",
+    "action_kind_automation": "Automatización",
+    "action_kind_script": "Script",
+    "action_kind_scene": "Escena",
+    "action_kind_group": "Grupo",
+    "action_kind_dashboard": "Panel",
+    "action_kind_error": "Sin comprobar"
   }
 }

@@ -189,6 +189,10 @@ def test_device_rename_plan_uses_shared_naming_generator() -> None:
             "sensor.unrelated": {"device_id": "dev2"},
         }
 
+        def build_naming_context(self, entity_id: str, state: dict) -> dict[str, str]:
+            """Return the integration's native entity name."""
+            return {"entity": state["attributes"]["native_name"]}
+
         def generate_new_entity_id(
             self,
             entity_id: str,
@@ -309,6 +313,9 @@ def test_device_rename_reset_clears_device_name_override(monkeypatch) -> None:
         async def load_structure(self, websocket: FakeWebSocket) -> None:
             """Accept registry reloads."""
 
+        def build_naming_context(self, entity_id: str, state: dict) -> dict[str, str]:
+            return {"entity": "", "area": "Hall", "device": "Lamp"}
+
     class FakeDependencyUpdater:
         def __init__(self, base_url: str, token: str) -> None:
             """Accept connection settings."""
@@ -316,7 +323,7 @@ def test_device_rename_reset_clears_device_name_override(monkeypatch) -> None:
         async def get_states(self) -> list[dict]:
             return [{"entity_id": "light.hall_lamp", "attributes": {}}]
 
-        async def update_all_dependencies_batch(self, *args) -> dict:
+        async def update_all_dependencies_batch(self, *args, **kwargs) -> dict:
             return {"total_success": 0, "errors": []}
 
     class FakeReferenceUpdater:
@@ -387,7 +394,7 @@ def test_device_rename_reset_clears_device_name_override(monkeypatch) -> None:
 
     assert device_calls == [("dev1", None)]
     assert entity_calls == [("light.hall_lamp", "light.hue_lamp", None)]
-    assert plan_args[0][-1] is True  # reset_entity_names forwarded to the planner
+    assert plan_args[0][6] is True  # reset_entity_names forwarded to the planner
     assert result["new_name"] == "Hue lamp"
     assert result["message"].startswith("Device name reset to: Hue lamp")
 
@@ -743,16 +750,17 @@ def test_batch_device_rename_continues_after_individual_failure(monkeypatch) -> 
     """A failed device is recorded without preventing later devices from running."""
     calls = []
 
-    async def fake_rename_device(job: dict, ctx: object) -> dict:
+    async def fake_rename_device(payload: dict, ctx: object, update_references: bool = True) -> dict:
         """Return a success, failure, and warning for three generic devices."""
-        device_id = job["payload"]["device_id"]
+        device_id = payload["device_id"]
         calls.append(device_id)
+        assert update_references is False
         if device_id == "dev2":
             raise RuntimeError("registry unavailable")
         return {
             "entities_failed": 1 if device_id == "dev3" else 0,
             "z2m_failed": None,
-            "dashboard_manual_updates": [],
+            "rename_pairs": [(f"light.{device_id}_old", f"light.{device_id}_new")],
         }
 
     class FakeContext:
@@ -771,7 +779,21 @@ def test_batch_device_rename_continues_after_individual_failure(monkeypatch) -> 
             """Record a log update."""
             self.log_events.append((step, message))
 
-    monkeypatch.setattr(web_ui, "rename_device_handler", fake_rename_device)
+    reference_calls = []
+
+    async def fake_references(rename_pairs: list, ctx: object) -> dict:
+        """Accept the batch's single reference update."""
+        reference_calls.append(rename_pairs)
+        return {
+            "dependencies_updated": 0,
+            "dependency_errors": [],
+            "dashboards_updated": [],
+            "dashboard_manual_updates": [],
+            "action_required": [],
+        }
+
+    monkeypatch.setattr(web_ui, "_rename_device", fake_rename_device)
+    monkeypatch.setattr(web_ui, "_update_batch_references", fake_references)
     context = FakeContext()
     job = {
         "payload": {
@@ -788,7 +810,11 @@ def test_batch_device_rename_continues_after_individual_failure(monkeypatch) -> 
     assert calls == ["dev1", "dev2", "dev3"]
     assert (result["completed"], result["warnings"], result["failed"]) == (1, 1, 1)
     assert [device["status"] for device in result["devices"]] == ["completed", "failed", "warning"]
-    assert context.progress_events[-1] == (3, 3, "Finished Three")
+    assert (3, 4, "Finished Three") in context.progress_events
+    assert context.progress_events[-1] == (4, 4, "Done")
+    # References are rewritten once, for every device that succeeded.
+    assert reference_calls == [[("light.dev1_old", "light.dev1_new"), ("light.dev3_old", "light.dev3_new")]]
+    assert all("rename_pairs" not in device.get("result", {}) for device in result["devices"])
 
 
 def test_device_type_prefers_control_domain_over_diagnostics() -> None:

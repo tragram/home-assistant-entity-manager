@@ -12,6 +12,7 @@ Integrates with:
 - TypeMappings: For multilingual entity type translations
 """
 
+import copy
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -153,6 +154,17 @@ class EntityRestructurer:
     @entities.setter
     def entities(self, value: Dict[str, Dict[str, Any]]) -> None:
         self._set_structure_part("entities", value)
+
+    def with_device_name(self, device_id: str, name_by_user: Optional[str]) -> "EntityRestructurer":
+        """Return a copy that sees ``device_id`` with another user-assigned name.
+
+        Previews use it to plan a device rename exactly as the worker does after
+        HA accepted the new name, without touching the shared registry snapshot.
+        """
+        simulated = copy.copy(self)
+        device = {**self.devices.get(device_id, {}), "name_by_user": name_by_user}
+        simulated.devices = {**self.devices, device_id: device}
+        return simulated
 
     @staticmethod
     async def _list_registry(ws_client: Any, registry: str) -> List[Dict[str, Any]]:
@@ -443,8 +455,11 @@ class EntityRestructurer:
         entity_type = self.get_entity_type(entity_id, device_class)
         return entity_type.replace("_", " ").title()
 
-    def generate_device_name(self, device_id: str) -> str:
-        """Generate a configured device name using its first entity for context."""
+    def generate_device_name(self, device_id: str, base_name: Optional[str] = None) -> str:
+        """Generate a configured device name using its first entity for context.
+
+        ``base_name`` replaces the device part (the name without hierarchy).
+        """
         entity_id = next(
             (entity_id for entity_id, entity in self.entities.items() if entity.get("device_id") == device_id),
             "",
@@ -473,6 +488,8 @@ class EntityRestructurer:
                 "model": device.get("model", ""),
                 "integration": "",
             }
+        if base_name is not None:
+            context["device"] = base_name
         return self.naming_templates.render("device_name", context)
 
     def generate_new_entity_id(

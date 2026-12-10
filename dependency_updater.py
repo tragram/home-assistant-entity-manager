@@ -315,6 +315,10 @@ class DependencyUpdater:
             "total_success": 0,
             "total_failed": 0,
             "errors": [],
+            # Configs HA cannot edit through its API (YAML/packages). They are
+            # not failures: nothing was attempted, and most do not reference
+            # the renamed entities at all.
+            "not_editable": [],
         }
 
     @staticmethod
@@ -329,19 +333,28 @@ class DependencyUpdater:
         old_entity_id: str,
         new_entity_id: str,
         cached_states: Optional[List[Dict[str, Any]]] = None,
+        script_config_ids: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """Replace one entity ID in every editable config and group."""
         return await self.update_all_dependencies_batch(
             [(old_entity_id, new_entity_id)],
             cached_states=cached_states,
+            script_config_ids=script_config_ids,
         )
 
     async def update_all_dependencies_batch(
         self,
         rename_pairs: List[tuple[str, str]],
         cached_states: Optional[List[Dict[str, Any]]] = None,
+        script_config_ids: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """Apply all entity renames while loading and saving each config once."""
+        """Apply all entity renames while loading and saving each config once.
+
+        ``script_config_ids`` maps a script's entity ID to its config key (the
+        registry ``unique_id``). They differ once the script entity has been
+        renamed; without the map the entity's object ID is used.
+        """
+        script_config_ids = script_config_ids or {}
         replacements = {old: new for old, new in rename_pairs if old != new}
         states = cached_states if cached_states is not None else await self.get_states()
         results = self._new_results()
@@ -366,7 +379,7 @@ class DependencyUpdater:
                 kind, config_id = "scenes", attributes.get("id")
                 getter, saver = self.get_scene_config, self.update_scene_config
             elif entity_id.startswith("script."):
-                kind, config_id = "scripts", entity_id
+                kind, config_id = "scripts", script_config_ids.get(entity_id) or entity_id
                 getter, saver = self.get_script_config, self.update_script_config
             elif entity_id.startswith("automation."):
                 kind, config_id = "automations", attributes.get("id")
@@ -376,8 +389,7 @@ class DependencyUpdater:
                 continue
             config = await getter(config_id)
             if config is None:
-                self._record_result(results, kind, entity_id, False)
-                results["errors"].append({"kind": kind, "id": entity_id, "error": "Configuration is not editable"})
+                results["not_editable"].append({"kind": kind, "id": entity_id})
                 continue
             try:
                 changed = replace_entities_in_obj(config, replacements)

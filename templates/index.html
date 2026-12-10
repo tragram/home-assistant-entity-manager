@@ -2431,9 +2431,9 @@
                 <div class="p-6">
                     <div class="flex items-center gap-3 mb-4">
                         <div class="w-10 h-10 rounded-full flex items-center justify-center"
-                             :class="isJobTerminal(jobPanel.job) ? (jobFailed(jobPanel.job) ? 'bg-red-100' : 'bg-green-100') : 'bg-blue-100'">
+                             :class="!isJobTerminal(jobPanel.job) ? 'bg-blue-100' : (jobFailed(jobPanel.job) ? 'bg-red-100' : (jobActionItems(jobPanel.job).length ? 'bg-amber-100' : 'bg-green-100'))">
                             <i class="text-xl"
-                               :class="!isJobTerminal(jobPanel.job) ? 'ri-loader-4-line animate-spin text-blue-600' : (jobFailed(jobPanel.job) ? 'ri-error-warning-line text-red-600' : 'ri-check-line text-green-600')"></i>
+                               :class="!isJobTerminal(jobPanel.job) ? 'ri-loader-4-line animate-spin text-blue-600' : (jobFailed(jobPanel.job) ? 'ri-error-warning-line text-red-600' : (jobActionItems(jobPanel.job).length ? 'ri-alert-line text-amber-600' : 'ri-check-line text-green-600'))"></i>
                         </div>
                         <h3 class="text-lg font-semibold" x-text="jobPanel.titleKey ? t(jobPanel.titleKey) : t('jobs.working')"></h3>
                     </div>
@@ -2466,6 +2466,33 @@
                                           x-text="t('batch_rename.status_' + device.status)"></span>
                                 </div>
                             </template>
+                        </div>
+                    </template>
+
+                    <!-- Manual follow-ups: references the job could not update itself -->
+                    <template x-if="isJobTerminal(jobPanel.job) && jobActionItems(jobPanel.job).length">
+                        <div class="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                            <div class="flex items-center gap-1 text-sm font-semibold text-amber-900">
+                                <i class="ri-alert-line"></i>
+                                <span x-text="`${t('jobs.action_required')} (${jobActionItems(jobPanel.job).length})`"></span>
+                            </div>
+                            <p class="text-xs text-amber-800 mt-1 mb-2" x-text="t('jobs.action_required_hint')"></p>
+                            <ul class="max-h-48 overflow-y-auto space-y-1 text-xs text-amber-900">
+                                <template x-for="(item, i) in jobActionItems(jobPanel.job)" :key="i">
+                                    <li class="min-w-0">
+                                        <span class="font-medium" x-text="t('jobs.action_kind_' + item.kind)"></span>
+                                        <code x-show="item.target" class="font-mono" x-text="item.target"></code>
+                                        <template x-if="item.old">
+                                            <span class="block pl-3 font-mono break-all">
+                                                <span x-text="item.old"></span> → <span x-text="item.new"></span>
+                                            </span>
+                                        </template>
+                                        <template x-if="!item.old && item.detail">
+                                            <span class="block pl-3" x-text="item.detail"></span>
+                                        </template>
+                                    </li>
+                                </template>
+                            </ul>
                         </div>
                     </template>
 
@@ -4252,6 +4279,8 @@
                             entity_changes: [],
                             planned_entities: [],
                             conflicts: [],
+                            device_changed: false,
+                            preview_error: '',
                             has_changes: false,
                             preview_open: false
                         };
@@ -4278,51 +4307,22 @@
                     this.batchRename.previewing = true;
                     this.batchRename.error = '';
                     try {
-                        const entries = [];
                         const sourceRows = this.batchRename.rows;
-                        const previewByDevice = new Map(sourceRows.map(row => [row.device_id, {
-                            new_name: row.new_name,
-                            planned_entities: [],
-                            entity_changes: []
-                        }]));
                         const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
-                        for (const row of sourceRows) {
-                            const device = this.hierarchy.devices.find(item => item.id === row.device_id);
-                            const entities = this.hierarchy.entities.filter(entity => entity.device_id === row.device_id);
-                            // A device-name reset removes name_by_user, so the
-                            // integration's name drives the generated entity IDs.
-                            const deviceBase = resetDeviceNames
-                                ? (device?.integration_base_name ?? device?.integration_name ?? '')
-                                : row.base_name.trim();
-                            if (resetDeviceNames) {
-                                previewByDevice.get(row.device_id).new_name =
-                                    device?.integration_name || row.current_name;
-                            } else {
-                                entries.push({
-                                    device_id: row.device_id,
-                                    entity: null,
-                                    kind: 'device',
-                                    context: this.deviceNamingContext(device, deviceBase)
-                                });
-                            }
-                            for (const entity of entities) {
-                                // Resetting names also discards the override as
-                                // the ID suffix; the worker uses the native name.
-                                const resetSuffix = resetEntityIds || resetEntityNames
-                                    ? (entity.native_base_name ?? entity.base_name ?? '')
-                                    : null;
-                                const context = this.entityNamingContext(entity, resetSuffix);
-                                context.device = deviceBase;
-                                entries.push({device_id: row.device_id, entity, kind: 'entity', context});
-                            }
-                        }
-
-                        const response = await fetch('api/naming_templates/preview_batch', {
+                        // The backend plans with the same code the rename job
+                        // runs, so the preview lists exactly what will change,
+                        // including helpers and learned suffix translations.
+                        const response = await fetch('api/rename_devices/preview', {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({
-                                templates: this.namingConfig.templates,
-                                contexts: entries.map(entry => entry.context)
+                                devices: sourceRows.map(row => ({
+                                    device_id: row.device_id,
+                                    base_name: row.base_name.trim(),
+                                    reset_entity_ids: resetEntityIds,
+                                    reset_device_name: resetDeviceNames,
+                                    reset_entity_names: resetEntityNames
+                                }))
                             })
                         });
                         const data = await response.json();
@@ -4331,53 +4331,24 @@
                         // without replacing its rows or clearing its spinner.
                         if (previewGeneration !== this.batchRename.previewGeneration) return;
 
-                        entries.forEach((entry, index) => {
-                            const rendered = data.rendered[index];
-                            const preview = previewByDevice.get(entry.device_id);
-                            if (entry.kind === 'device') {
-                                const sourceRow = sourceRows.find(row => row.device_id === entry.device_id);
-                                preview.new_name = rendered.device_name || sourceRow.current_name;
-                                return;
-                            }
-                            const hasOverride = entry.entity.user_name !== null && entry.entity.user_name !== undefined;
-                            let newName;
-                            if (resetEntityNames) {
-                                // The override is removed; HA falls back to the
-                                // integration-provided name.
-                                newName = entry.entity.integration_name ?? '';
-                            } else if (!resetEntityIds && hasOverride) {
-                                // The worker preserves HA name overrides during
-                                // a device rename, including an explicit blank.
-                                newName = entry.entity.user_name;
-                            } else {
-                                newName = rendered.entity_name;
-                            }
-                            const plan = {
-                                old_id: entry.entity.id,
-                                new_id: rendered.entity_id,
-                                old_name: entry.entity.original_name ?? '',
-                                new_name: newName,
-                                clears_override: resetEntityNames && hasOverride,
-                                user_name: entry.entity.user_name,
-                                expected_base: entry.context.entity,
-                                registry_id: entry.entity.registry_id
-                            };
-                            preview.planned_entities.push(plan);
-                            const nameChanged = plan.old_name !== plan.new_name;
-                            if (plan.old_id !== plan.new_id || nameChanged || plan.clears_override) {
-                                preview.entity_changes.push(plan);
-                            }
-                        });
-
+                        const previews = new Map((data.devices || []).map(preview => [preview.device_id, preview]));
                         // Keep the existing rows visible while the request runs,
                         // then commit one complete replacement. This prevents
                         // expanded previews and the modal scrollbar from
                         // collapsing/reappearing during recalculation.
-                        const nextRows = sourceRows.map(row => ({
-                            ...row,
-                            ...previewByDevice.get(row.device_id),
-                            conflicts: []
-                        }));
+                        const nextRows = sourceRows.map(row => {
+                            const preview = previews.get(row.device_id) || {entities: []};
+                            const planned = preview.entities || [];
+                            return {
+                                ...row,
+                                new_name: preview.new_name ?? row.current_name,
+                                device_changed: preview.device_changed === true,
+                                preview_error: preview.error || '',
+                                planned_entities: planned,
+                                entity_changes: planned.filter(entity => entity.changed),
+                                conflicts: []
+                            };
+                        });
                         this.validateBatchRenameRows(nextRows);
                         this.batchRename.rows = nextRows;
                     } catch (error) {
@@ -4395,6 +4366,7 @@
                     const targets = new Map();
                     for (const row of rows) {
                         row.conflicts = [];
+                        if (row.preview_error) row.conflicts.push(row.preview_error);
                         if (!this.batchRename.resetDeviceNames && !row.base_name.trim()) {
                             row.conflicts.push(this.t('batch_rename.empty_name'));
                         }
@@ -4417,13 +4389,10 @@
                         }
                     }
                     for (const row of rows) {
-                        const device = this.hierarchy.devices.find(item => item.id === row.device_id);
-                        // Clearing an override that matches the integration
-                        // name is invisible but still a change to apply.
-                        row.clears_device_override = this.batchRename.resetDeviceNames && device?.has_name_override === true;
-                        row.has_changes = row.current_name !== row.new_name
-                            || row.clears_device_override
-                            || row.entity_changes.length > 0;
+                        // The server applies the worker's own change test, which
+                        // also counts clearing an override that matches the
+                        // integration name.
+                        row.has_changes = row.device_changed || row.entity_changes.length > 0;
                     }
                 },
 
@@ -4481,7 +4450,7 @@
                 async onBatchRenameDone(job) {
                     const result = job.result || {};
                     if (!this.jobFailed(job)) {
-                        const type = result.failed || result.warnings ? 'error' : 'success';
+                        const type = result.failed || result.warnings || result.reference_warnings ? 'error' : 'success';
                         this.showMessage(result.message || this.t('batch_rename.completed'), type, true);
                     }
                     this.batchRename.mode = false;
@@ -4502,7 +4471,8 @@
                             new_name: device.new_name,
                             reset_entity_ids: device.reset_entity_ids === true,
                             reset_device_name: device.reset_device_name === true,
-                            reset_entity_names: device.reset_entity_names === true
+                            reset_entity_names: device.reset_entity_names === true,
+                            ...(device.entity_suffixes ? {entity_suffixes: device.entity_suffixes} : {})
                         }));
                     if (!devices.length) return;
                     try {
@@ -5308,6 +5278,7 @@
                             this.invalidateEntityPreviews();
 
                             this.showMessage(`Renamed to "${newName}"`, 'success');
+                            this.showActionRequired(data.action_required, `Renamed to "${newName}"`);
                         } else {
                             throw new Error(data.error || 'Rename failed');
                         }
@@ -5722,6 +5693,7 @@
                         if (renameData.success) {
                             entity._expanded = false;
                             this.showMessage(`Renamed to "${newName}"`, 'success');
+                            this.showActionRequired(renameData.action_required, `Renamed to "${newName}"`);
 
                             // Update local entity data
                             entity.id = newId;
@@ -5735,48 +5707,6 @@
                             entity._justRenamed = true;
                         } else {
                             throw new Error(renameData.error || 'Rename failed');
-                        }
-                    } catch (error) {
-                        this.showMessage('Error: ' + error.message, 'error');
-                    }
-                },
-
-                // Save device override
-                // Rename device in Home Assistant
-                async renameDevice(device) {
-                    if (!device) return;
-
-                    const newName = this.getExpectedDeviceName(device);
-                    if (device.name === newName) {
-                        this.showMessage('Device name already correct', 'info');
-                        return;
-                    }
-
-                    try {
-                        const response = await fetch('api/rename_device', {
-                            method: 'POST',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                                device_id: device.id,
-                                new_name: newName
-                            })
-                        });
-
-                        const data = await response.json();
-                        if (data.success) {
-                            // Update local state
-                            device.name = newName;
-                            this.selectedDeviceData.name = newName;
-
-                            // Update in hierarchy
-                            const hierarchyDevice = this.hierarchy.devices.find(d => d.id === device.id);
-                            if (hierarchyDevice) {
-                                hierarchyDevice.name = newName;
-                            }
-
-                            this.showMessage(`Device renamed to "${newName}"`, 'success');
-                        } else {
-                            throw new Error(data.error || 'Failed to rename device');
                         }
                     } catch (error) {
                         this.showMessage('Error: ' + error.message, 'error');
@@ -5826,7 +5756,9 @@
                     // onDone handler surfaces a self-dismissing toast and refreshes in
                     // the background. Hard failure: keep the panel open so the error
                     // stays visible (no toast — the panel already shows it).
-                    const keepResultSummary = this.jobPanel.kind === 'rename_devices';
+                    // Batch summaries and manual follow-ups must stay visible.
+                    const keepResultSummary = this.jobPanel.kind === 'rename_devices' ||
+                        this.jobActionItems(finished).length > 0;
                     if (finished && !this.jobFailed(finished) && !keepResultSummary) this.closeJobPanel();
                     if (cb) await cb(finished);
                 },
@@ -5843,6 +5775,18 @@
                     this.jobPanel.onDone = null;
                 },
 
+                jobActionItems(job) {
+                    return job?.result?.action_required || [];
+                },
+                // Direct (non-job) renames report follow-ups in their response;
+                // show them in the same panel as a finished job.
+                showActionRequired(actionRequired, message) {
+                    if (!actionRequired?.length) return;
+                    this.startJob(null, {state: 'completed', result: {message, action_required: actionRequired}}, {
+                        kind: 'action_required',
+                        titleKey: 'jobs.action_required'
+                    });
+                },
                 isJobTerminal(job) {
                     // Generic jobs use lowercase states; swap jobs reuse this panel
                     // via api/swap/<id> and use uppercase state names.
@@ -5915,7 +5859,9 @@
                 async onRenameDeviceDone(job, deviceId = null) {
                     if (!this.jobFailed(job)) {
                         const r = job.result || {};
-                        this.showMessage(r.message || 'Device renamed', (r.entities_failed > 0) ? 'error' : 'success', true);
+                        const hasWarnings = r.entities_failed > 0 || r.dependency_errors?.length > 0 ||
+                            r.action_required?.length > 0;
+                        this.showMessage(r.message || 'Device renamed', hasWarnings ? 'error' : 'success', true);
                     }
                     this.devicePreviewBaseName = null;
                     this.resetEntityIds = false;
@@ -5927,7 +5873,7 @@
                     }
                 },
 
-                async renameDeviceInHA(newBaseName) {
+                async renameDeviceInHA(newBaseName, entitySuffixes = {}) {
                     if (!this.selectedDevice || this.isVirtualDevice(this.selectedDevice) || !newBaseName || this.renamingDevice) return;
 
                     const newFullName = this.renderDeviceName(this.selectedDeviceData, newBaseName);
@@ -5946,7 +5892,8 @@
                             body: JSON.stringify({
                                 device_id: this.selectedDevice,
                                 new_name: newFullName,
-                                reset_entity_ids: this.resetEntityIds
+                                reset_entity_ids: this.resetEntityIds,
+                                ...(Object.keys(entitySuffixes).length ? {entity_suffixes: entitySuffixes} : {})
                             })
                         });
                         const job = await response.json();
@@ -6040,7 +5987,15 @@
                     if (this.selectedDeviceData && !this.isVirtualDevice(this.selectedDevice)
                         && (this.resetEntityIds || this.deviceNameNeedsRename(this.selectedDeviceData))) {
                         const baseName = (this.devicePreviewBaseName ?? this.selectedDeviceData.base_name ?? '').trim();
-                        await this.renameDeviceInHA(baseName);
+                        // Suffixes typed but not applied yet would otherwise be
+                        // lost: the device job regenerates every entity name.
+                        const entitySuffixes = {};
+                        for (const entity of this.hierarchy.entities) {
+                            if (entity.device_id === this.selectedDevice && entity._currentSuffix !== undefined) {
+                                entitySuffixes[entity.id] = entity._currentSuffix.trim();
+                            }
+                        }
+                        await this.renameDeviceInHA(baseName, entitySuffixes);
                         return;
                     }
 
@@ -6103,8 +6058,15 @@
                         const failedCount = (r.failed || []).length;
                         // Sync drifting Z2M names after the entity renames.
                         const z = await this.syncZ2mDrift(driftDevices);
-                        if (failedCount > 0 || z.failed > 0) {
-                            this.showMessage(`${successCount} succeeded, ${failedCount} failed` + (z.failed ? `, ${z.failed} Z2M failed` : ''), 'error', true);
+                        if (failedCount > 0 || z.failed > 0 || r.action_required?.length > 0) {
+                            const actions = r.action_required?.length || 0;
+                            this.showMessage(
+                                `${successCount} succeeded, ${failedCount} failed` +
+                                    (z.failed ? `, ${z.failed} Z2M failed` : '') +
+                                    (actions ? `, ${this.t('jobs.action_required').toLowerCase()}: ${actions}` : ''),
+                                'error',
+                                true
+                            );
                         } else if (successCount > 0 || z.synced > 0) {
                             this.showMessage(`${successCount} entities renamed` + (z.synced ? `, ${z.synced} Z2M synced` : ''), 'success', true);
                         }

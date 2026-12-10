@@ -405,6 +405,14 @@
     "failed": "Failed",
     "close": "Close",
     "show_log": "Show log",
-    "hide_log": "Hide log"
+    "hide_log": "Hide log",
+    "action_required": "Action required",
+    "action_required_hint": "These still use the old entity ID and could not be updated automatically (for example YAML or package configs). Edit them by hand, or they will break.",
+    "action_kind_automation": "Automation",
+    "action_kind_script": "Script",
+    "action_kind_scene": "Scene",
+    "action_kind_group": "Group",
+    "action_kind_dashboard": "Dashboard",
+    "action_kind_error": "Not checked"
   }
 }

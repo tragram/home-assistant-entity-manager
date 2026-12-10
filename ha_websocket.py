@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import websockets
 
@@ -146,3 +146,20 @@ class HomeAssistantWebSocket:
             raise Exception(f"Failed to get entity registry entry: {response}")
 
         return response.get("result", {})
+
+    async def search_related(self, item_type: str, item_id: str) -> Dict[str, List[str]]:
+        """Return the items HA's search links to one item, keyed by item type.
+
+        For an entity this lists the automations, scripts and scenes using it,
+        wherever they are defined (UI, YAML or packages).
+        """
+        msg_id = await self._send_message({"type": "search/related", "item_type": item_type, "item_id": item_id})
+
+        response = await self._receive_message()
+        while response.get("id") != msg_id:
+            response = await self._receive_message()
+
+        if not response.get("success"):
+            raise Exception(f"Failed to search related items: {response}")
+
+        return response.get("result") or {}

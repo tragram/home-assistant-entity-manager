@@ -405,6 +405,14 @@
     "failed": "Échec",
     "close": "Fermer",
     "show_log": "Afficher le journal",
-    "hide_log": "Masquer le journal"
+    "hide_log": "Masquer le journal",
+    "action_required": "Action requise",
+    "action_required_hint": "Ces éléments utilisent encore l’ancien ID d’entité et n’ont pas pu être mis à jour automatiquement (par exemple des configurations YAML ou de packages). Modifiez-les manuellement, sinon ils ne fonctionneront plus.",
+    "action_kind_automation": "Automatisation",
+    "action_kind_script": "Script",
+    "action_kind_scene": "Scène",
+    "action_kind_group": "Groupe",
+    "action_kind_dashboard": "Tableau de bord",
+    "action_kind_error": "Non vérifié"
   }
 }

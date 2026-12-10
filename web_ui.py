@@ -1391,6 +1391,7 @@ async def execute_direct_handler(job, ctx):
         "skipped": [],
         "dependency_warnings": [],
         "dashboard_manual_updates": [],
+        "action_required": [],
     }
 
     ws = HomeAssistantWebSocket(ws_url, token)
@@ -1477,31 +1478,19 @@ async def execute_direct_handler(job, ctx):
 
             ctx.progress(index + 1, total, current=old_id)
 
+        # Registry IDs changed; script config keys come from the fresh registry.
         if dashboard_renames:
-            try:
-                dep_results = await dependency_updater.update_all_dependencies_batch(
-                    dashboard_renames,
-                    cached_states,
-                )
-                if dep_results.get("total_failed", 0):
-                    results["dependency_warnings"].append(
-                        {
-                            "rename_pairs": dashboard_renames,
-                            "failed_updates": {
-                                kind: dep_results.get(kind, {}).get("failed", [])
-                                for kind in ("scenes", "scripts", "automations", "groups")
-                            },
-                            "errors": dep_results.get("errors", []),
-                        }
-                    )
-            except Exception as error:  # noqa: BLE001 - entity renames already succeeded
-                logger.warning("Batch reference update failed: %s", error)
-                results["dependency_warnings"].append(
-                    {"rename_pairs": dashboard_renames, "error": str(error)}
-                )
-            dashboard_results = await reference_updater.update_dashboards(dashboard_renames)
-            results["dashboards_updated"] = dashboard_results["updated"]
-            results["dashboard_manual_updates"].extend(dashboard_results["manual"])
+            await renamer_state["restructurer"].load_structure(ws)
+        references = await _update_entity_references(
+            dependency_updater, reference_updater, dashboard_renames, cached_states, ctx
+        )
+        if references["dependency_errors"]:
+            results["dependency_warnings"].append(
+                {"rename_pairs": dashboard_renames, "errors": references["dependency_errors"]}
+            )
+        results["dashboards_updated"] = references["dashboards_updated"]
+        results["dashboard_manual_updates"].extend(references["dashboard_manual_updates"])
+        results["action_required"] = references["action_required"]
 
     finally:
         await ws.disconnect()
@@ -1509,7 +1498,7 @@ async def execute_direct_handler(job, ctx):
     # Invalidate broken references cache after changes
     invalidate_reference_checker_cache()
 
-    results["message"] = f"{len(results['success'])} entities renamed"
+    results["message"] = f"{len(results['success'])} entities renamed" + _action_summary(results["action_required"])
     return results
 
 
@@ -2319,6 +2308,28 @@ def api_token_revoke():
     return jsonify(renamer_state["api_token_store"].status())
 
 
+def _unfinished_job_for_entity(entity_id: str) -> Optional[dict[str, Any]]:
+    """Return an unfinished job that will rename ``entity_id``, if any."""
+    jobs = renamer_state["job_store"].list_unfinished()
+    if not jobs:
+        return None
+    restructurer = renamer_state.get("restructurer")
+    entity_info = restructurer.entities.get(entity_id, {}) if restructurer else {}
+    own_device_id = entity_info.get("device_id")
+    for job in jobs:
+        if job.get("type") == "execute_direct":
+            if any(item.get("old_id") == entity_id for item in job.get("payload", {}).get("entities", [])):
+                return job
+            continue
+        for device_id in _job_device_ids(job):
+            if device_id == own_device_id:
+                return job
+            # Device-less helpers are renamed with the device they wrap.
+            if not own_device_id and restructurer and entity_id in _device_entity_scope(restructurer, device_id):
+                return job
+    return None
+
+
 @app.route("/api/rename_entity", methods=["POST"])
 def rename_entity():
     """Directly rename a single entity (entity_id and/or friendly_name)"""
@@ -2348,6 +2359,15 @@ async def _rename_entity_async():
 
     if not new_entity_id and not has_friendly_name:
         return jsonify({"error": "new_entity_id or new_friendly_name required"}), 400
+
+    # This endpoint writes immediately, outside the serial job worker. Refuse
+    # while a queued or running job is about to rename the same entity.
+    busy_job = _unfinished_job_for_entity(old_entity_id)
+    if busy_job:
+        return (
+            jsonify({"error": "A rename involving this entity is already in progress", "job_id": busy_job["job_id"]}),
+            409,
+        )
 
     try:
         base_url = os.getenv("HA_URL")
@@ -2393,36 +2413,28 @@ async def _rename_entity_async():
                             DependencyUpdater(base_url, token),
                             LovelaceUpdater(ws),
                         )
-                        reference_results = await reference_updater.update_all(old_entity_id, new_entity_id)
-                        dep_results = reference_results["dependencies"]
-
+                        dependency_updater = reference_updater.dependencies
+                        await renamer_state["restructurer"].load_structure(ws)
+                        references = await _update_entity_references(
+                            dependency_updater,
+                            reference_updater,
+                            [(old_entity_id, new_entity_id)],
+                            await dependency_updater.get_states(),
+                            _NullJobContext(),
+                        )
                         response_data["dependencies_checked"] = True
-                        response_data["dependencies_updated"] = {
-                            "total": dep_results["total_success"],
-                            "scenes": dep_results["scenes"]["success"],
-                            "scripts": dep_results["scripts"]["success"],
-                            "automations": dep_results["automations"]["success"],
-                        }
-                        response_data["dashboards_updated"] = reference_results["dashboards"]["updated"]
-                        response_data["dashboard_manual_updates"] = reference_results["dashboards"]["manual"]
-
-                        if dep_results["total_success"] > 0:
-                            logger.info(f"Updated {dep_results['total_success']} dependencies for {old_entity_id}")
-
-                        if dep_results["total_failed"] > 0:
-                            response_data["dependencies_failed"] = {
-                                "total": dep_results["total_failed"],
-                                "scenes": dep_results["scenes"]["failed"],
-                                "scripts": dep_results["scripts"]["failed"],
-                                "automations": dep_results["automations"]["failed"],
-                            }
-                            logger.warning(
-                                f"Failed to update {dep_results['total_failed']} dependencies for {old_entity_id}"
-                            )
+                        response_data["dependencies_updated"] = references["dependencies_updated"]
+                        response_data["dependency_errors"] = references["dependency_errors"]
+                        response_data["dashboards_updated"] = references["dashboards_updated"]
+                        response_data["dashboard_manual_updates"] = references["dashboard_manual_updates"]
+                        response_data["action_required"] = references["action_required"]
                     except Exception as dep_error:
                         logger.error(f"Error updating dependencies for {old_entity_id}: {dep_error}")
                         response_data["dependencies_checked"] = False
                         response_data["dependencies_error"] = str(dep_error)
+                        response_data["action_required"] = [
+                            {"kind": "error", "detail": f"References to {old_entity_id} were not updated: {dep_error}"}
+                        ]
                 else:
                     response_data["dependencies_checked"] = False
                     response_data["dependencies_reason"] = "entity_id_unchanged"
@@ -2512,6 +2524,10 @@ def rename_device():
     if not new_name:
         return jsonify({"error": "Invalid device name"}), 400
 
+    entity_suffixes, error = _validated_entity_suffixes(data.get("entity_suffixes"))
+    if error:
+        return jsonify({"error": error}), 400
+
     # Do not rename the same device twice concurrently.
     for existing in renamer_state["job_store"].list_unfinished():
         if device_id in _job_device_ids(existing):
@@ -2521,6 +2537,8 @@ def rename_device():
             )
 
     payload: dict[str, Any] = {"device_id": device_id, "new_name": new_name, **_device_rename_flags(data)}
+    if entity_suffixes:
+        payload["entity_suffixes"] = entity_suffixes
     job = new_job("rename_device", payload, job_id=uuid.uuid4().hex)
     renamer_state["job_store"].save(job)
     renamer_state["worker"].enqueue(job)
@@ -2535,6 +2553,28 @@ _DEVICE_RENAME_FLAGS = ("reset_entity_ids", "reset_device_name", "reset_entity_n
 def _device_rename_flags(item: dict[str, Any]) -> dict[str, bool]:
     """Return the enabled opt-in options of one device-rename request."""
     return {flag: True for flag in _DEVICE_RENAME_FLAGS if item.get(flag) is True}
+
+
+def _validated_entity_suffixes(raw: Any) -> tuple[dict[str, str], Optional[str]]:
+    """Validate explicit per-entity suffix edits sent with a device rename.
+
+    The UI sends suffixes the user typed but did not apply yet, so the device
+    job uses them instead of silently discarding them. ``""`` is a valid,
+    intentionally empty suffix.
+    """
+    if raw is None:
+        return {}, None
+    if not isinstance(raw, dict):
+        return {}, "entity_suffixes must be an object"
+    if len(raw) > MAX_BATCH_ENTITY_RENAMES:
+        return {}, f"At most {MAX_BATCH_ENTITY_RENAMES} entity suffixes are allowed"
+    suffixes = {}
+    for raw_entity_id, raw_suffix in raw.items():
+        entity_id = sanitize_entity_id(raw_entity_id)
+        if not entity_id or not isinstance(raw_suffix, str):
+            return {}, f"Invalid entity suffix for {raw_entity_id}"
+        suffixes[entity_id] = sanitize_name(raw_suffix)
+    return suffixes, None
 
 
 def _job_device_ids(job: dict[str, Any]) -> set[str]:
@@ -2571,8 +2611,14 @@ def _validated_device_renames(data: Any) -> tuple[Optional[list[dict[str, Any]]]
             return None, f"Invalid device name for {device_id}"
         if device_id in seen:
             return None, f"Device {device_id} appears more than once"
+        entity_suffixes, error = _validated_entity_suffixes(item.get("entity_suffixes"))
+        if error:
+            return None, error
         seen.add(device_id)
-        devices.append({"device_id": device_id, "new_name": new_name or "", **flags})
+        device = {"device_id": device_id, "new_name": new_name or "", **flags}
+        if entity_suffixes:
+            device["entity_suffixes"] = entity_suffixes
+        devices.append(device)
     return devices, None
 
 
@@ -2604,6 +2650,152 @@ def rename_devices() -> Any:
     return jsonify(job), 202
 
 
+@app.route("/api/rename_devices/preview", methods=["POST"])
+def preview_device_renames() -> Any:
+    """Preview device renames with the same planner the rename worker runs.
+
+    Each item carries ``device_id``, the edited ``base_name`` (the device name
+    without hierarchy) and the optional reset flags and ``entity_suffixes``.
+    The returned ``new_name`` is what the client submits to
+    ``/api/rename_devices``.
+    """
+    data = request.json
+    if not isinstance(data, dict) or not isinstance(data.get("devices"), list) or not data["devices"]:
+        return jsonify({"error": "devices must be a non-empty list"}), 400
+
+    items = []
+    for item in data["devices"]:
+        if not isinstance(item, dict):
+            return jsonify({"error": "Each device must be an object"}), 400
+        device_id = sanitize_registry_id(item.get("device_id"))
+        if not device_id:
+            return jsonify({"error": "Invalid device ID"}), 400
+        entity_suffixes, error = _validated_entity_suffixes(item.get("entity_suffixes"))
+        if error:
+            return jsonify({"error": error}), 400
+        items.append(
+            {
+                "device_id": device_id,
+                "base_name": sanitize_name(item.get("base_name")) or "",
+                "entity_suffixes": entity_suffixes,
+                **_device_rename_flags(item),
+            }
+        )
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(_preview_device_renames_async(items))
+    finally:
+        loop.close()
+
+
+async def _preview_device_renames_async(items: list[dict[str, Any]]) -> Any:
+    """Fetch current states once and plan every requested device rename."""
+    try:
+        await init_client()
+        restructurer = renamer_state["restructurer"]
+        if not restructurer.devices:
+            await load_areas_and_entities()
+            restructurer = renamer_state["restructurer"]
+        states = await DependencyUpdater(os.getenv("HA_URL"), os.getenv("HA_TOKEN")).get_states()
+        mappings = _suffix_mappings()
+        return jsonify({"devices": [_preview_device_rename(restructurer, item, states, mappings) for item in items]})
+    except Exception as error:  # noqa: BLE001 - report the failure to the review dialog
+        logger.exception("Device rename preview failed")
+        return jsonify({"error": str(error)}), 500
+
+
+def _preview_device_rename(
+    restructurer: EntityRestructurer,
+    item: dict[str, Any],
+    states: list[dict[str, Any]],
+    suffix_mappings: dict[str, str],
+) -> dict[str, Any]:
+    """Plan one device rename without writing anything to Home Assistant."""
+    device_id = item["device_id"]
+    device = restructurer.devices.get(device_id)
+    if device is None:
+        return {"device_id": device_id, "error": "Unknown device", "entities": []}
+
+    current_name = device.get("name_by_user") or device.get("name") or device.get("model") or ""
+    if item.get("reset_device_name"):
+        new_name = device.get("name") or device.get("model") or ""
+        device_changed = device.get("name_by_user") is not None
+        simulated = restructurer.with_device_name(device_id, None)
+    else:
+        new_name = restructurer.generate_device_name(device_id, item.get("base_name") or "")
+        device_changed = current_name != new_name
+        # The worker writes the new name and reloads before planning entities.
+        simulated = restructurer.with_device_name(device_id, new_name) if device_changed else restructurer
+
+    changes = _plan_device_entity_changes(
+        simulated,
+        device_id,
+        states,
+        _capture_device_entity_names(restructurer, device_id, states),
+        _capture_device_user_names(restructurer, device_id),
+        item.get("reset_entity_ids") is True,
+        item.get("reset_entity_names") is True,
+        item.get("entity_suffixes") or {},
+        suffix_mappings,
+    )
+    entities = []
+    for old_id, new_id, new_friendly_name in changes:
+        entity_info = restructurer.entities[old_id]
+        entities.append(
+            {
+                "old_id": old_id,
+                "new_id": new_id,
+                "old_name": _effective_registry_name(entity_info),
+                "new_name": _effective_registry_name({**entity_info, "name": new_friendly_name}),
+                "registry_id": entity_info.get("id"),
+                # The worker's own skip test, so the preview lists exactly
+                # the entities it will touch.
+                "changed": new_id != old_id or not _entity_registry_name_matches(entity_info, new_friendly_name),
+                "clears_override": new_friendly_name is None and entity_info.get("name") is not None,
+            }
+        )
+    return {
+        "device_id": device_id,
+        "current_name": current_name,
+        "new_name": new_name,
+        "device_changed": device_changed,
+        "entities": entities,
+    }
+
+
+def _user_suffix_mapping(mappings: dict[str, str], base_name: str, domain: str) -> Optional[str]:
+    """Return the user's learned translation for an entity suffix, if any.
+
+    Mirrors the UI's lookup so a device rename applies the same translations
+    the entity list suggests: the base name (in space, underscore and hyphen
+    spellings) first, an already translated name as itself, and the domain
+    mapping only for an empty suffix or one that merely repeats the domain.
+    """
+    if not mappings:
+        return None
+    if base_name:
+        lower = base_name.lower().strip()
+        for variant in (
+            lower,
+            re.sub(r"[_-]", " ", lower),
+            re.sub(r"[\s-]", "_", lower),
+            re.sub(r"[\s_]", "-", lower),
+        ):
+            if variant in mappings:
+                return mappings[variant]
+
+        def normalize(value: str) -> str:
+            return " ".join((value or "").split()).casefold()
+
+        if any(normalize(value) == normalize(base_name) for value in mappings.values()):
+            return base_name.strip()
+        if lower != domain.lower():
+            return None
+    return mappings.get(domain.lower())
+
+
 def _plan_device_entity_changes(
     restructurer: EntityRestructurer,
     device_id: str,
@@ -2612,36 +2804,51 @@ def _plan_device_entity_changes(
     preserved_user_names: Optional[dict[str, str]] = None,
     reset_entity_ids: bool = False,
     reset_entity_names: bool = False,
+    entity_suffixes: Optional[dict[str, str]] = None,
+    suffix_mappings: Optional[dict[str, str]] = None,
 ) -> list[tuple[str, str, Optional[str]]]:
     """Generate template-based entity changes for a renamed device.
 
+    The entity suffix is chosen in this order: an explicit edit from the UI
+    (``entity_suffixes``); on a reset, the integration's native name; otherwise
+    the suffix captured before the device changed, translated through the
+    user's learned ``suffix_mappings``.
+
     With ``reset_entity_names`` every entity's registry name override is
-    removed (``None``), so HA shows the integration-provided name again. Its
-    entity ID is then derived from that native name too, not from the
-    override being discarded.
+    removed (``None``), so HA shows the integration-provided name again.
     """
     states_by_id = {state["entity_id"]: state for state in states}
     preserved_entity_names = preserved_entity_names or {}
     preserved_user_names = preserved_user_names or {}
+    entity_suffixes = entity_suffixes or {}
     use_native_names = reset_entity_ids or reset_entity_names
     changes = []
     for entity_id in _device_entity_scope(restructurer, device_id):
         entity_info = restructurer.entities[entity_id]
-        generation_args = (
-            entity_id,
-            states_by_id.get(entity_id, {}),
-            None if use_native_names else preserved_entity_names.get(entity_id),
-        )
-        if entity_info.get("device_id") == device_id:
-            new_entity_id, new_friendly_name = restructurer.generate_new_entity_id(*generation_args)
+        state = states_by_id.get(entity_id, {})
+        # Helpers such as switch_as_x intentionally have no device of their
+        # own. Generate their names with the source device context.
+        device_kwargs = {} if entity_info.get("device_id") == device_id else {"device_id": device_id}
+
+        explicit_edit = entity_id in entity_suffixes
+        if explicit_edit:
+            suffix: Optional[str] = entity_suffixes[entity_id]
+        elif use_native_names:
+            suffix = None
         else:
-            # Helpers such as switch_as_x intentionally have no device of
-            # their own. Generate their names with the source device context.
-            new_entity_id, new_friendly_name = restructurer.generate_new_entity_id(
-                *generation_args,
-                device_id=device_id,
-            )
-        if reset_entity_names:
+            suffix = preserved_entity_names.get(entity_id)
+            if suffix is None:
+                suffix = restructurer.build_naming_context(entity_id, state, **device_kwargs)["entity"]
+            mapped = _user_suffix_mapping(suffix_mappings or {}, suffix, entity_id.partition(".")[0])
+            if mapped is not None:
+                suffix = mapped
+
+        new_entity_id, new_friendly_name = restructurer.generate_new_entity_id(
+            entity_id, state, suffix, **device_kwargs
+        )
+        if explicit_edit:
+            pass  # The user's edit replaces any stored override.
+        elif reset_entity_names:
             new_friendly_name = None
         elif not reset_entity_ids and entity_id in preserved_user_names:
             new_friendly_name = preserved_user_names[entity_id]
@@ -2724,20 +2931,32 @@ def _capture_device_entity_names(
     device_id: str,
     states: list[dict[str, Any]],
 ) -> dict[str, str]:
-    """Capture entity-specific names before changing their device name."""
+    """Capture entity-specific names before changing their device name.
+
+    A registry override is reduced to its entity-specific part, exactly as the
+    hierarchy view shows it: older integrations and Entity Manager versions
+    stored the complete "Area Device Entity" name there, which would otherwise
+    end up inside the regenerated entity ID.
+    """
     states_by_id = {state["entity_id"]: state for state in states}
+    device = getattr(restructurer, "devices", {}).get(device_id, {})
+    raw_device_name = device.get("name_by_user") or device.get("name") or device.get("model") or ""
     names = {}
     for entity_id in _device_entity_scope(restructurer, device_id):
         entity_info = restructurer.entities[entity_id]
-        if entity_info.get("name") is not None:
-            names[entity_id] = entity_info["name"]
-            continue
         context_args = (entity_id, states_by_id.get(entity_id, {}))
         if entity_info.get("device_id") == device_id:
             context = restructurer.build_naming_context(*context_args)
         else:
             context = restructurer.build_naming_context(*context_args, device_id=device_id)
-        names[entity_id] = context["entity"]
+        user_name = entity_info.get("name")
+        if user_name is not None:
+            names[entity_id] = EntityRestructurer.strip_entity_hierarchy(
+                user_name,
+                (raw_device_name, context.get("area", ""), context.get("device", "")),
+            )
+        else:
+            names[entity_id] = context["entity"]
     return names
 
 
@@ -2750,6 +2969,115 @@ def _capture_device_user_names(restructurer: EntityRestructurer, device_id: str)
     }
 
 
+def _script_config_ids(restructurer: EntityRestructurer) -> dict[str, str]:
+    """Map script entity IDs to their config keys (the registry unique_id)."""
+    return {
+        entity_id: entity_info["unique_id"]
+        for entity_id, entity_info in getattr(restructurer, "entities", {}).items()
+        if entity_id.startswith("script.") and entity_info.get("platform") == "script" and entity_info.get("unique_id")
+    }
+
+
+def _suffix_mappings() -> dict[str, str]:
+    """Return the user's learned entity-suffix translations."""
+    type_mappings = renamer_state.get("type_mappings")
+    return type_mappings.get_all_user_mappings() if type_mappings else {}
+
+
+async def _update_entity_references(
+    dependency_updater: DependencyUpdater,
+    reference_updater: ReferenceUpdater,
+    rename_pairs: list[tuple[str, str]],
+    states: list[dict[str, Any]],
+    ctx: Any,
+) -> dict[str, Any]:
+    """Rewrite configs, groups and dashboards once for a set of ID renames.
+
+    Whatever could not be rewritten automatically and still uses an old ID is
+    returned in ``action_required``, so the UI can show a manual to-do list.
+    """
+    result: dict[str, Any] = {
+        "dependencies_updated": 0,
+        "dependency_errors": [],
+        "dashboards_updated": [],
+        "dashboard_manual_updates": [],
+        "action_required": [],
+    }
+    if not rename_pairs:
+        return result
+    # Entity IDs of configs that were not rewritten; None means "unknown",
+    # because the whole update failed, so every remaining reference counts.
+    stale_candidates: Optional[set[str]] = set()
+    try:
+        dep_results = await dependency_updater.update_all_dependencies_batch(
+            rename_pairs,
+            states,
+            script_config_ids=_script_config_ids(renamer_state["restructurer"]),
+        )
+        result["dependencies_updated"] = dep_results.get("total_success", 0)
+        result["dependency_errors"] = dep_results.get("errors", [])
+        stale_candidates = {item["id"] for item in dep_results.get("not_editable", [])}
+        for kind in ("scenes", "scripts", "automations"):
+            stale_candidates.update(dep_results.get(kind, {}).get("failed", []))
+        # Groups are not covered by HA's config search; report them directly.
+        result["action_required"].extend(
+            {"kind": "group", "target": group, "detail": "update failed"}
+            for group in dep_results.get("groups", {}).get("failed", [])
+        )
+        if dep_results.get("total_failed", 0):
+            ctx.log("WARNING", f"{dep_results['total_failed']} reference updates failed")
+    except Exception as error:  # noqa: BLE001 - entity renames already succeeded
+        result["dependency_errors"] = [{"error": str(error)}]
+        stale_candidates = None
+        ctx.log("WARNING", f"Reference batch: {error}")
+
+    try:
+        result["action_required"].extend(await reference_updater.scan_config_renames(rename_pairs, stale_candidates))
+    except Exception as error:  # noqa: BLE001 - an unknown state must still be visible
+        logger.warning("Could not search for remaining config references: %s", error)
+        result["action_required"].append(
+            {"kind": "error", "detail": f"Could not check automations, scripts and scenes for old IDs: {error}"}
+        )
+
+    # Dashboards are rewritten even when the config update failed: HA has
+    # already accepted the entity ID changes.
+    dashboard_results = await reference_updater.update_dashboards(rename_pairs)
+    result["dashboards_updated"] = sorted(dashboard_results["updated"])
+    result["dashboard_manual_updates"] = dashboard_results["manual"]
+    result["action_required"].extend(
+        {"kind": "dashboard", "target": item["dashboard"], "old": item["old"], "new": item["new"]}
+        for item in dashboard_results["manual"]
+    )
+    for item in result["action_required"]:
+        ctx.log("ACTION", _describe_action(item))
+    return result
+
+
+class _NullJobContext:
+    """Discard progress and log events outside a background job."""
+
+    def progress(self, *args: Any, **kwargs: Any) -> None:
+        """Ignore a progress update."""
+
+    def log(self, step: str, message: str) -> None:
+        """Ignore a log entry."""
+
+
+def _describe_action(item: dict[str, Any]) -> str:
+    """Return a one-line description of a manual follow-up."""
+    target = f"{item['kind']} {item['target']}" if item.get("target") else item["kind"]
+    if item.get("old"):
+        return f"{target}: replace {item['old']} with {item['new']}"
+    return f"{target}: {item.get('detail', '')}"
+
+
+def _action_summary(action_required: list[dict[str, Any]]) -> str:
+    """Return a message suffix that makes pending manual work obvious."""
+    if not action_required:
+        return ""
+    return f"; action required: {len(action_required)} manual update{'s' if len(action_required) != 1 else ''}"
+
+
 async def rename_device_handler(job, ctx):
     """Rename a device and cascade the rename to all of its entities.
 
@@ -2759,12 +3087,21 @@ async def rename_device_handler(job, ctx):
     reported per entity so the UI can show a live bar. YAML dashboards are
     reported for manual editing.
     """
-    payload = job["payload"]
+    return await _rename_device(job["payload"], ctx)
+
+
+async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: bool = True) -> dict[str, Any]:
+    """Run one device rename; see ``rename_device_handler``.
+
+    With ``update_references=False`` the entity ID changes are returned as
+    ``rename_pairs`` instead, so a batch can rewrite every config only once.
+    """
     device_id = payload["device_id"]
     new_name = payload.get("new_name") or ""
     reset_entity_ids = payload.get("reset_entity_ids") is True
     reset_device_name = payload.get("reset_device_name") is True
     reset_entity_names = payload.get("reset_entity_names") is True
+    entity_suffixes = payload.get("entity_suffixes") or {}
 
     base_url = os.getenv("HA_URL")
     token = os.getenv("HA_TOKEN")
@@ -2811,8 +3148,14 @@ async def rename_device_handler(job, ctx):
         if not success:
             raise RuntimeError("Failed to rename device in Home Assistant")
 
-        # Align the Z2M friendly name with the new name (Z2M devices only, non-fatal)
-        z2m_sync = await _sync_z2m_name(device_registry, device_id, new_name)
+        # Align the Z2M friendly name with a new user-chosen name (Z2M devices
+        # only, non-fatal). A reset is skipped: HA's integration name of a Z2M
+        # device already is its Z2M name, and when HA has none the fallback is
+        # the model, which must never be pushed to Z2M as a device name.
+        if device_name_changed and not reset_device_name:
+            z2m_sync = await _sync_z2m_name(device_registry, device_id, new_name)
+        else:
+            z2m_sync = {"synced": False, "supported": False, "error": None}
 
         # Reload after a device update so the shared naming generator sees the
         # new name. A reset-only run deliberately avoids writing an unnecessary
@@ -2825,11 +3168,7 @@ async def rename_device_handler(job, ctx):
         entities_failed = 0
         entity_errors = []
         entities_skipped = 0
-        dependencies_updated = 0
-        dependency_errors = []
-        dashboards_updated = set()
-        dashboard_manual_updates = []
-        dashboard_renames = []
+        rename_pairs = []
 
         logger.info("=== Starting entity rename after device rename ===")
         logger.info(f"Device ID: {device_id}")
@@ -2845,6 +3184,8 @@ async def rename_device_handler(job, ctx):
             preserved_user_names,
             reset_entity_ids,
             reset_entity_names,
+            entity_suffixes,
+            _suffix_mappings(),
         )
 
         total = len(entity_changes)
@@ -2875,10 +3216,10 @@ async def rename_device_handler(job, ctx):
                 logger.info("  SUCCESS: Renamed entity")
                 ctx.log("RENAME", f"{old_entity_id} -> {new_entity_id}")
 
-                # Queue the dashboard rewrite as soon as HA accepts the ID
+                # Queue the reference rewrite as soon as HA accepts the ID
                 # change. Dependency failures must not discard this pair.
                 if id_changed:
-                    dashboard_renames.append((old_entity_id, new_entity_id))
+                    rename_pairs.append((old_entity_id, new_entity_id))
 
             except Exception as error:
                 entities_failed += 1
@@ -2895,30 +3236,22 @@ async def rename_device_handler(job, ctx):
             processed += 1
             ctx.progress(processed, total, current=old_entity_id)
 
-        if dashboard_renames:
-            try:
-                dep_results = await dependency_updater.update_all_dependencies_batch(
-                    dashboard_renames,
-                    cached_states,
-                )
-                dependencies_updated = dep_results.get("total_success", 0)
-                dependency_errors = dep_results.get("errors", [])
-                if dep_results.get("total_failed", 0):
-                    ctx.log("WARNING", f"{dep_results['total_failed']} reference updates failed")
-            except Exception as error:  # noqa: BLE001 - entity renames already succeeded
-                dependency_errors = [{"error": str(error)}]
-                ctx.log("WARNING", f"Reference batch: {error}")
-            dashboard_results = await reference_updater.update_dashboards(dashboard_renames)
-            dashboards_updated.update(dashboard_results["updated"])
-            dashboard_manual_updates.extend(dashboard_results["manual"])
-
         # Reload structure to reflect changes
         await renamer_state["restructurer"].load_structure(ws)
+
+        # A batch collects the pairs and rewrites references once at the end.
+        references = await _update_entity_references(
+            dependency_updater,
+            reference_updater,
+            rename_pairs if update_references else [],
+            cached_states,
+            ctx,
+        )
 
         logger.info("=== Entity rename complete ===")
         logger.info(
             f"Updated: {entities_updated}, Failed: {entities_failed}, "
-            f"Skipped: {entities_skipped}, Dependencies: {dependencies_updated}"
+            f"Skipped: {entities_skipped}, Dependencies: {references['dependencies_updated']}"
         )
 
         if reset_device_name:
@@ -2927,29 +3260,32 @@ async def rename_device_handler(job, ctx):
             message = f"Device renamed to: {new_name}"
         if entities_updated > 0:
             message += f" ({entities_updated} entities"
-            if dependencies_updated > 0:
-                message += f", {dependencies_updated} dependencies"
+            if references["dependencies_updated"] > 0:
+                message += f", {references['dependencies_updated']} dependencies"
             message += " updated)"
         if entities_failed > 0:
             message += f" ({entities_failed} failed)"
+        message += _action_summary(references["action_required"])
 
-        return {
+        result = {
             "success": True,
             "message": message,
             "new_name": new_name,
             "entities_updated": entities_updated,
             "entities_failed": entities_failed,
             "entity_errors": entity_errors,
-            "dependencies_updated": dependencies_updated,
-            "dependency_errors": dependency_errors,
-            "dashboards_updated": sorted(dashboards_updated),
-            "dashboard_manual_updates": dashboard_manual_updates,
+            **references,
             "z2m_synced": z2m_sync.get("synced"),
             "z2m_failed": (z2m_sync.get("error") if z2m_sync.get("supported") and not z2m_sync.get("synced") else None),
         }
+        if not update_references:
+            result["rename_pairs"] = rename_pairs
+        return result
 
     finally:
         await ws.disconnect()
+        # Entity IDs may have changed even when a later step failed.
+        invalidate_reference_checker_cache()
 
 
 class _BatchDeviceRenameContext:
@@ -2974,29 +3310,45 @@ class _BatchDeviceRenameContext:
         self.parent.log(step, f"{self.device_name}: {message}")
 
 
+async def _update_batch_references(rename_pairs: list[tuple[str, str]], ctx: Any) -> dict[str, Any]:
+    """Rewrite references once for every entity ID a device batch changed."""
+    base_url = os.getenv("HA_URL")
+    token = os.getenv("HA_TOKEN")
+    ws = HomeAssistantWebSocket(_ws_url(), token)
+    await ws.connect()
+    try:
+        dependency_updater = DependencyUpdater(base_url, token)
+        reference_updater = ReferenceUpdater(dependency_updater, LovelaceUpdater(ws))
+        states = await dependency_updater.get_states()
+        return await _update_entity_references(dependency_updater, reference_updater, rename_pairs, states, ctx)
+    finally:
+        await ws.disconnect()
+
+
 async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any]:
-    """Rename multiple devices independently and collect per-device outcomes."""
+    """Rename multiple devices independently and collect per-device outcomes.
+
+    Configs, groups and dashboards are rewritten once for the whole batch
+    after all devices ran, instead of being scanned again for every device.
+    """
     devices = job["payload"]["devices"]
     total = len(devices)
     results = []
     completed = 0
     warnings = 0
     failed = 0
-    ctx.progress(0, total, current="Preparing device renames")
+    rename_pairs: list[tuple[str, str]] = []
+    ctx.progress(0, total + 1, current="Preparing device renames")
 
     for index, item in enumerate(devices, start=1):
         device_id = item["device_id"]
         new_name = item.get("new_name") or device_id
-        child_ctx = _BatchDeviceRenameContext(ctx, index, total, new_name)
+        child_ctx = _BatchDeviceRenameContext(ctx, index, total + 1, new_name)
         ctx.log("DEVICE", f"Starting {device_id} -> {new_name}")
         try:
-            result = await rename_device_handler({"payload": item}, child_ctx)
-            has_warnings = bool(
-                result.get("entities_failed")
-                or result.get("dependency_errors")
-                or result.get("z2m_failed")
-                or result.get("dashboard_manual_updates")
-            )
+            result = await _rename_device(item, child_ctx, update_references=False)
+            rename_pairs.extend(result.pop("rename_pairs", []))
+            has_warnings = bool(result.get("entities_failed") or result.get("z2m_failed"))
             status = "warning" if has_warnings else "completed"
             if has_warnings:
                 warnings += 1
@@ -3007,6 +3359,7 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
                     "device_id": device_id,
                     "new_name": result.get("new_name") or new_name,
                     **_device_rename_flags(item),
+                    **({"entity_suffixes": item["entity_suffixes"]} if item.get("entity_suffixes") else {}),
                     "status": status,
                     "result": result,
                 }
@@ -3020,25 +3373,46 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
                     "device_id": device_id,
                     "new_name": new_name,
                     **_device_rename_flags(item),
+                    **({"entity_suffixes": item["entity_suffixes"]} if item.get("entity_suffixes") else {}),
                     "status": "failed",
                     "error": str(error),
                 }
             )
             ctx.log("ERROR", f"{new_name}: {error}")
-        ctx.progress(index, total, current=f"Finished {new_name}")
+        ctx.progress(index, total + 1, current=f"Finished {new_name}")
+
+    ctx.progress(total, total + 1, current="Updating references")
+    try:
+        references = await _update_batch_references(rename_pairs, ctx)
+    except Exception as error:  # noqa: BLE001 - the device renames already happened
+        logger.exception("Reference update failed for device batch")
+        detail = f"References to the renamed entities were not updated: {error}"
+        references = {
+            "dependencies_updated": 0,
+            "dependency_errors": [{"error": str(error)}],
+            "dashboards_updated": [],
+            "dashboard_manual_updates": [],
+            "action_required": [{"kind": "error", "detail": detail}],
+        }
+        ctx.log("ACTION", detail)
+    ctx.progress(total + 1, total + 1, current="Done")
 
     message = f"{completed} devices renamed"
     if warnings:
         message += f", {warnings} with warnings"
     if failed:
         message += f", {failed} failed"
+    message += _action_summary(references["action_required"])
+    reference_warnings = len(references["action_required"])
     return {
         "success": failed == 0,
         "message": message,
         "completed": completed,
         "warnings": warnings,
         "failed": failed,
+        "reference_warnings": reference_warnings,
         "devices": results,
+        **references,
     }
 
 
