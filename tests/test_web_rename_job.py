@@ -316,6 +316,9 @@ def test_device_rename_reset_clears_device_name_override(monkeypatch) -> None:
         def build_naming_context(self, entity_id: str, state: dict) -> dict[str, str]:
             return {"entity": "", "area": "Hall", "device": "Lamp"}
 
+        def entity_name_is_fallback(self, entity_id: str, state: dict) -> bool:
+            return False
+
     class FakeDependencyUpdater:
         def __init__(self, base_url: str, token: str) -> None:
             """Accept connection settings."""
@@ -728,6 +731,7 @@ def test_device_rename_updates_dashboards_when_dependency_update_fails(monkeypat
     monkeypatch.setattr(web_ui, "_sync_z2m_name", fake_sync)
     monkeypatch.setattr(web_ui, "_capture_device_entity_names", lambda *args: {"light.old_lamp": ""})
     monkeypatch.setattr(web_ui, "_capture_native_entity_names", lambda *args: {"light.old_lamp": ""})
+    monkeypatch.setattr(web_ui, "_capture_derived_suffixes", lambda *args: (set(), set()))
     monkeypatch.setattr(
         web_ui,
         "_plan_device_entity_changes",

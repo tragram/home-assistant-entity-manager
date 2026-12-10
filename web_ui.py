@@ -2764,6 +2764,7 @@ def _preview_device_rename(
         item.get("entity_suffixes") or {},
         suffix_mappings,
         native_entity_names=_capture_native_entity_names(restructurer, device_id, states),
+        derived_suffixes=_capture_derived_suffixes(restructurer, device_id, states),
     )
     entities = []
     for old_id, new_id, new_friendly_name in changes:
@@ -2853,6 +2854,7 @@ def _plan_device_entity_changes(
     entity_suffixes: Optional[dict[str, str]] = None,
     suffix_mappings: Optional[dict[str, str]] = None,
     native_entity_names: Optional[dict[str, str]] = None,
+    derived_suffixes: Optional[tuple[set[str], set[str]]] = None,
 ) -> list[tuple[str, str, Optional[str]]]:
     """Generate template-based entity changes for a renamed device.
 
@@ -2867,7 +2869,8 @@ def _plan_device_entity_changes(
 
     ``native_entity_names`` must be captured before the device changes (see
     ``_capture_native_entity_names``): afterwards, current friendly names no
-    longer start with the device name and cannot be stripped reliably.
+    longer start with the device name and cannot be stripped reliably. The
+    same holds for ``derived_suffixes`` (``_capture_derived_suffixes``).
     """
     states_by_id = {state["entity_id"]: state for state in states}
     preserved_entity_names = preserved_entity_names or {}
@@ -2875,6 +2878,7 @@ def _plan_device_entity_changes(
     entity_suffixes = entity_suffixes or {}
     native_entity_names = native_entity_names or {}
     use_native_names = reset_entity_ids or reset_entity_names
+    current_derived, native_derived = derived_suffixes or (set(), set())
     changes = []
     for entity_id in _device_entity_scope(restructurer, device_id):
         entity_info = restructurer.entities[entity_id]
@@ -2884,6 +2888,7 @@ def _plan_device_entity_changes(
         device_kwargs = {} if entity_info.get("device_id") == device_id else {"device_id": device_id}
 
         explicit_edit = entity_id in entity_suffixes
+        mapped = None
         if explicit_edit:
             suffix: Optional[str] = entity_suffixes[entity_id]
         elif use_native_names:
@@ -2906,6 +2911,12 @@ def _plan_device_entity_changes(
         new_entity_id, new_friendly_name = restructurer.generate_new_entity_id(
             entity_id, state, suffix, **device_kwargs
         )
+        derived = native_derived if use_native_names else current_derived
+        if suffix and not explicit_edit and mapped is None and entity_id in derived:
+            # A suffix without any name behind it comes from the old object ID
+            # (or the entity type) and only keeps the ID distinct. It must not
+            # become a registry name the entity never had.
+            new_friendly_name = restructurer.generate_new_entity_id(entity_id, state, "", **device_kwargs)[1]
         if explicit_edit:
             pass  # The user's edit replaces any stored override.
         elif reset_entity_names:
@@ -3018,8 +3029,9 @@ def _capture_device_entity_names(
         else:
             context = restructurer.build_naming_context(*context_args, device_id=device_id)
         user_name = entity_info.get("name")
+        names[entity_id] = context["entity"]
         if user_name is not None:
-            names[entity_id] = EntityRestructurer.strip_entity_hierarchy(
+            stripped = EntityRestructurer.strip_entity_hierarchy(
                 user_name,
                 (
                     raw_device_name,
@@ -3031,8 +3043,10 @@ def _capture_device_entity_names(
                     context.get("floor_id", ""),
                 ),
             )
-        else:
-            names[entity_id] = context["entity"]
+            # An override that is all hierarchy ("Area Device") on an entity
+            # without a native name leaves it nameless: keep its derived suffix.
+            if stripped or entity_info.get("original_name"):
+                names[entity_id] = stripped
     return names
 
 
@@ -3048,28 +3062,65 @@ def _capture_native_entity_names(
     User overrides are ignored, because a reset falls back to the native name.
     """
     scope = _device_entity_scope(restructurer, device_id)
+    native = _native_restructurer(restructurer, scope)
+    states_by_id = {state["entity_id"]: state for state in states}
+    names = {}
+    for entity_id in scope:
+        state, device_kwargs = _native_context_args(restructurer, entity_id, device_id, states_by_id)
+        names[entity_id] = native.build_naming_context(entity_id, state, **device_kwargs)["entity"]
+    return names
+
+
+def _native_context_args(
+    restructurer: EntityRestructurer, entity_id: str, device_id: str, states_by_id: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Return the state and device kwargs for a context that ignores overrides.
+
+    HA's friendly name shows the override, so it is dropped for an entity
+    that has one: its native suffix then comes from the registry alone.
+    """
+    entity_info = restructurer.entities[entity_id]
+    state = states_by_id.get(entity_id, {})
+    if entity_info.get("name") is not None and not entity_info.get("original_name"):
+        attributes = {key: value for key, value in state.get("attributes", {}).items() if key != "friendly_name"}
+        state = {**state, "attributes": attributes}
+    return state, {} if entity_info.get("device_id") == device_id else {"device_id": device_id}
+
+
+def _native_restructurer(restructurer: EntityRestructurer, scope: list[str]) -> EntityRestructurer:
+    """Return a shallow restructurer copy without user names in ``scope``."""
     native = copy.copy(restructurer)
     native.entities = {
         **restructurer.entities,
         **{entity_id: {**restructurer.entities[entity_id], "name": None} for entity_id in scope},
     }
+    return native
+
+
+def _capture_derived_suffixes(
+    restructurer: EntityRestructurer,
+    device_id: str,
+    states: list[dict[str, Any]],
+) -> tuple[set[str], set[str]]:
+    """Return the entities whose suffix is derived, not a name: (current, native).
+
+    Such a suffix (the rest of the old object ID, or the entity type) only
+    keeps the ID distinct. Captured before the device changes, like names.
+    """
+    scope = _device_entity_scope(restructurer, device_id)
+    native = _native_restructurer(restructurer, scope)
     states_by_id = {state["entity_id"]: state for state in states}
-    names = {}
+    current, native_derived = set(), set()
     for entity_id in scope:
         entity_info = restructurer.entities[entity_id]
-        if not entity_info.get("original_name") and (
-            entity_info.get("has_entity_name") or entity_info.get("name") is not None
-        ):
-            # No native name: the device's main entity, named like the device.
-            # HA's friendly name cannot tell otherwise while it shows a user
-            # override, which a reset ignores.
-            names[entity_id] = ""
-            continue
         device_kwargs = {} if entity_info.get("device_id") == device_id else {"device_id": device_id}
-        names[entity_id] = native.build_naming_context(
-            entity_id, states_by_id.get(entity_id, {}), **device_kwargs
-        )["entity"]
-    return names
+        state = states_by_id.get(entity_id, {})
+        if restructurer.entity_name_is_fallback(entity_id, state, **device_kwargs):
+            current.add(entity_id)
+        native_state, native_kwargs = _native_context_args(restructurer, entity_id, device_id, states_by_id)
+        if native.entity_name_is_fallback(entity_id, native_state, **native_kwargs):
+            native_derived.add(entity_id)
+    return current, native_derived
 
 
 def _capture_device_user_names(restructurer: EntityRestructurer, device_id: str) -> dict[str, str]:
@@ -3239,6 +3290,7 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
         )
         preserved_user_names = _capture_device_user_names(renamer_state["restructurer"], device_id)
         native_entity_names = _capture_native_entity_names(renamer_state["restructurer"], device_id, cached_states)
+        derived_suffixes = _capture_derived_suffixes(renamer_state["restructurer"], device_id, cached_states)
 
         device_registry = DeviceRegistry(ws)
         device_info = getattr(renamer_state["restructurer"], "devices", {}).get(device_id, {})
@@ -3301,6 +3353,7 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
             entity_suffixes,
             _suffix_mappings(),
             native_entity_names=native_entity_names,
+            derived_suffixes=derived_suffixes,
         )
 
         total = len(entity_changes)

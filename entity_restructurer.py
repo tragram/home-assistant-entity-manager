@@ -318,8 +318,14 @@ class EntityRestructurer:
         entity_id: str,
         state_info: Dict[str, Any],
         device_id: Optional[str] = None,
+        source: Optional[List[str]] = None,
     ) -> Dict[str, str]:
-        """Build the complete template context for an entity."""
+        """Build the complete template context for an entity.
+
+        ``source``, if given, receives ``"name"`` when the entity suffix comes
+        from a real name, or ``"fallback"`` when it was derived from the object
+        ID or entity type of an entity nobody named.
+        """
         domain, _, object_id = entity_id.partition(".")
         entity_reg = self.entities.get(entity_id, {})
         device_id = device_id or entity_reg.get("device_id") or ""
@@ -381,6 +387,7 @@ class EntityRestructurer:
             (area_id, floor_id),
             needs_distinct_suffix=self._nameless_siblings(device_id, domain) > 1,
             device_names=(raw_device_name, device_name, device.get("name") or "") if device else (),
+            source=source,
         )
         return {key: str(value or "") for key, value in partial_context.items()}
 
@@ -485,6 +492,7 @@ class EntityRestructurer:
         id_prefixes: Tuple[str, ...] = (),
         needs_distinct_suffix: bool = False,
         device_names: Tuple[str, ...] = (),
+        source: Optional[List[str]] = None,
     ) -> str:
         """Return the entity-specific name supplied by Home Assistant.
 
@@ -508,7 +516,10 @@ class EntityRestructurer:
             state.get("original_name"),
             state.get("name"),
         )
+        if source is not None:
+            source[:] = ["name"]
         name = next((candidate for candidate in candidates if candidate), None)
+        native_named = any((candidates[1], candidates[3], candidates[4]))
         if name is not None:
             # Some integrations expose the device name again as the native
             # name of their main entity. Treat it as an empty entity suffix;
@@ -516,13 +527,21 @@ class EntityRestructurer:
             # immediately proposes the same rename again after reloading.
             # Area/floor IDs too: a name that is just an old area or device
             # name in another spelling ("C - 1PP - Kardio" for c_1pp_kardio).
-            return self.strip_entity_hierarchy(name, prefixes + id_prefixes)
+            stripped = self.strip_entity_hierarchy(name, prefixes + id_prefixes)
+            if stripped or native_named:
+                return stripped
+            # Only a user name that is all hierarchy ("Area Device", written
+            # for an entity without a native name): the entity is still
+            # nameless, so its ID suffix comes from the fallback below.
+        else:
+            name = state.get("attributes", {}).get("friendly_name")
+            if name is not None:
+                name = self.strip_entity_hierarchy(name, prefixes + id_prefixes)
+                if name:
+                    return name
 
-        name = state.get("attributes", {}).get("friendly_name")
-        if name is not None:
-            name = self.strip_entity_hierarchy(name, prefixes + id_prefixes)
-            if name:
-                return name
+        if source is not None:
+            source[:] = ["fallback"]
 
         if device_names:
             if registry.get("has_entity_name"):
@@ -554,6 +573,14 @@ class EntityRestructurer:
 
         entity_type = self.get_entity_type(entity_id, device_class)
         return entity_type.replace("_", " ").title()
+
+    def entity_name_is_fallback(
+        self, entity_id: str, state_info: Dict[str, Any], device_id: Optional[str] = None
+    ) -> bool:
+        """Return whether the entity suffix is derived rather than a real name."""
+        source: List[str] = []
+        self.build_naming_context(entity_id, state_info, device_id=device_id, source=source)
+        return source == ["fallback"]
 
     def generate_device_name(self, device_id: str, base_name: Optional[str] = None) -> str:
         """Generate a configured device name using its first entity for context.

@@ -93,6 +93,7 @@ def run(r, item, mappings=MAPPINGS):
     preserved = web_ui._capture_device_entity_names(r, DEVICE, states)
     users = web_ui._capture_device_user_names(r, DEVICE)
     native = web_ui._capture_native_entity_names(r, DEVICE, states)
+    derived = web_ui._capture_derived_suffixes(r, DEVICE, states)
 
     changed = []
     device = r.devices[DEVICE]
@@ -115,6 +116,7 @@ def run(r, item, mappings=MAPPINGS):
         item.get("entity_suffixes") or {},
         mappings,
         native_entity_names=native,
+        derived_suffixes=derived,
     )
     entities = dict(r.entities)
     for old_id, new_id, name in plan:
@@ -251,4 +253,37 @@ def test_reset_repairs_names_broken_by_earlier_renames(
 
     assert list(r.entities) == [expected]
     assert r.entities[expected]["name"] is None
+    assert run(r, item) == []
+
+
+@pytest.mark.parametrize("preset", ["home_assistant", "entity_manager"])
+@pytest.mark.parametrize("entity_id", ["binary_sensor.c_1pp_kardio_okno_leve_okno",
+                                       "binary_sensor.c_1pp_kardio_okno_leve_window"])
+@pytest.mark.parametrize(
+    "item",
+    [
+        pytest.param({"base_name": "Okno - levé"}, id="same-name"),
+        pytest.param({"base_name": "Okno - levé", "reset_entity_ids": True}, id="reset-ids"),
+        pytest.param({"base_name": "Okno - levé", "reset_entity_names": True}, id="reset-names"),
+    ],
+)
+def test_object_id_suffix_of_nameless_entity_is_not_written_as_name(tmp_path, preset, entity_id, item) -> None:
+    """A suffix kept from the object ID only keeps the ID distinct; it is no name."""
+    r = build(tmp_path, preset)
+    r.naming_templates.set_templates(
+        {**r.naming_templates.get_templates(), "entity_id": "{area_id} {device} {entity}"}
+    )
+    r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
+    r.devices = {DEVICE: {"id": DEVICE, "name": "HmIP-SWDO", "name_by_user": "Okno - levé", "area_id": "c_1pp_kardio"}}
+    r.entities = {entity_id: entity(entity_id, None, has_entity_name=False, original_device_class="window")}
+
+    changed = run(r, item)
+
+    if preset == "home_assistant":
+        assert changed == []
+        assert r.entities[entity_id].get("name") is None
+    else:
+        # Full names from the template, but without the object-ID fragment.
+        assert [entity_id] == list(r.entities)
+        assert r.entities[entity_id].get("name") in (None, "Kardio Okno - levé")
     assert run(r, item) == []
