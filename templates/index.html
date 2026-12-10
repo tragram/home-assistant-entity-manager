@@ -1822,8 +1822,8 @@
                         <input type="checkbox"
                                class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
                                x-model="resetEntityIds"
-                               @change="refreshSingleResetPreviews()"
-                               :disabled="resetPreviewing || renamingDevice || applyingEntityId || executing">
+                               @change="schedulePlanRefresh()"
+                               :disabled="planning || renamingDevice || applyingEntityId || executing">
                         <span>
                             <span class="font-medium block" x-text="t('device.reset_entity_ids')">Reset all entity IDs and names</span>
                             <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')">Recreate every entity ID and display name from the current naming templates.</span>
@@ -2046,8 +2046,8 @@
                             <template x-for="entity in filteredEntities" :key="entity.registry_id">
                                 <div class="entity-card-simple"
                                      :class="{
-                                         'has-changes': selectedArea !== '__no_area__' && entityListNeedsRename(entity),
-                                         'no-changes': selectedArea === '__no_area__' || !entityListNeedsRename(entity),
+                                         'has-changes': selectedArea !== '__no_area__' && entityNeedsRename(entity),
+                                         'no-changes': selectedArea === '__no_area__' || !entityNeedsRename(entity),
                                          'is-disabled': entity.disabled_by,
                                          'no-area-mode': selectedArea === '__no_area__'
                                      }">
@@ -2077,22 +2077,22 @@
                                         </div>
 
                                         <!-- Arrow and new state - hide in no-area mode -->
-                                        <template x-if="selectedArea !== '__no_area__' && entityListNeedsRename(entity)">
+                                        <template x-if="selectedArea !== '__no_area__' && entityNeedsRename(entity)">
                                             <div class="arrow-separator">
                                                 <i class="ri-arrow-right-line"></i>
                                             </div>
                                         </template>
 
-                                        <template x-if="selectedArea !== '__no_area__' && entityListNeedsRename(entity)">
+                                        <template x-if="selectedArea !== '__no_area__' && entityNeedsRename(entity)">
                                             <div class="new-state">
                                                 <div class="entity-state-label" x-text="t('entity.after_applying')">After applying</div>
-                                                <div class="friendly-name" x-text="getEntityListPreviewName(entity)"></div>
-                                                <code class="entity-id" x-text="getEntityListPreviewId(entity)"></code>
+                                                <div class="friendly-name" x-text="entityPlan(entity).new_name || t('entity.no_name')"></div>
+                                                <code class="entity-id" x-text="entityPlan(entity).new_id"></code>
                                             </div>
                                         </template>
 
                                         <!-- OK badge - hide in no-area mode -->
-                                        <template x-if="selectedArea !== '__no_area__' && !entityListNeedsRename(entity)">
+                                        <template x-if="selectedArea !== '__no_area__' && !entityNeedsRename(entity)">
                                             <div class="no-change-badge">
                                                 <i class="ri-check-line"></i> <span x-text="t('entity.no_change')">OK</span>
                                             </div>
@@ -2100,23 +2100,23 @@
 
                                         <div class="flex items-center gap-2 ml-auto">
                                             <!-- Conflict warning - hide in no-area mode -->
-                                            <span x-show="selectedArea !== '__no_area__' && entityListNeedsRename(entity) && isEntityListIdTaken(entity)"
+                                            <span x-show="selectedArea !== '__no_area__' && entityNeedsRename(entity) && entityHasConflict(entity)"
                                                   class="text-xs text-red-500 flex items-center gap-1"
-                                                  :title="'Target ID: ' + getEntityListPreviewId(entity)">
+                                                  :title="'Target ID: ' + entityPlan(entity).new_id">
                                                 <i class="ri-error-warning-line"></i> <span x-text="t('entity.id_conflict')">ID conflict</span>
                                             </span>
                                             <div class="btn-group">
                                                 <!-- Quick apply button - hide in no-area mode -->
-                                                <template x-if="selectedArea !== '__no_area__' && entityListNeedsRename(entity) && !resetEntityIds">
+                                                <template x-if="selectedArea !== '__no_area__' && entityNeedsRename(entity) && !deviceEditActive">
                                                     <button @click.stop="quickApplyEntity(entity)"
                                                             class="action-btn"
                                                             :class="{
-                                                                'opacity-50 cursor-not-allowed': isEntityIdTaken(entity) || applyingEntityId || renamingDevice || executing,
+                                                                'opacity-50 cursor-not-allowed': entityHasConflict(entity) || applyingEntityId || renamingDevice || executing,
                                                                 'btn-filled-green': !isOrphanEntity(entity),
                                                                 'btn-outline-gray hover:btn-filled-green': isOrphanEntity(entity)
                                                             }"
-                                                            :disabled="isEntityIdTaken(entity) || applyingEntityId || renamingDevice || executing"
-                                                            :title="isEntityIdTaken(entity) ? t('entity.id_conflict') : t('entity.apply_rename')">
+                                                            :disabled="entityHasConflict(entity) || applyingEntityId || renamingDevice || executing"
+                                                            :title="entityHasConflict(entity) ? t('entity.id_conflict') : t('entity.apply_rename')">
                                                         <i class="ri-check-line"></i>
                                                     </button>
                                                 </template>
@@ -2142,10 +2142,9 @@
                                                 <input type="text"
                                                        class="suffix-input"
                                                        x-ref="suffixInput"
-                                                       :value="entity._currentSuffix !== undefined ? entity._currentSuffix : (entity.base_name || '')"
+                                                       :value="entity._currentSuffix !== undefined ? entity._currentSuffix : (entity.suffix ?? '')"
                                                        @input="updateEntityPreview(entity, $event.target.value)"
-                                                       @blur="$event.target.value = $event.target.value.trim(); updateEntityPreview(entity, $event.target.value)"
-                                                       @keyup.enter="saveEntitySuffix(entity)"
+                                                       @keyup.enter="quickApplyEntity(entity)"
                                                        :placeholder="t('entity.suffix_placeholder')">
                                                 <button @click="applySuggestion(entity)"
                                                         class="btn btn-ghost btn-sm"
@@ -2163,7 +2162,7 @@
                                                     <i :class="hasUserSuffixMapping(entity) ? 'ri-star-fill text-amber-500' : 'ri-star-line'"></i>
                                                 </button>
                                             </div>
-                                            <span x-show="isEntityIdTaken(entity)" class="text-red-500 text-xs">
+                                            <span x-show="entityHasConflict(entity)" class="text-red-500 text-xs">
                                                 <i class="ri-error-warning-line"></i> <span x-text="t('entity.id_conflict')">ID conflict</span>
                                             </span>
                                         </div>
@@ -2224,9 +2223,9 @@
                     </button>
                     <button @click="executeAllChanges()"
                             x-show="pendingChangesCount > 0"
-                            :disabled="resetPreviewing || applyingEntityId || renamingDevice"
+                            :disabled="planning || applyingEntityId || renamingDevice"
                             class="btn btn-success"
-                            :class="{'opacity-50 cursor-not-allowed': resetPreviewing || applyingEntityId || renamingDevice}">
+                            :class="{'opacity-50 cursor-not-allowed': planning || applyingEntityId || renamingDevice}">
                         <i class="ri-check-double-line mr-2"></i>
                         <span x-text="t('action_bar.apply_all')">Apply All Changes</span>
                     </button>
@@ -2932,7 +2931,6 @@
                     devices: [],
                     entities: []
                 },
-                namingConfig: { preset: 'entity_manager', templates: {} },
 
                 // Selection state
                 selectedArea: null,
@@ -2949,11 +2947,12 @@
                 ],
                 devicePreviewBaseName: null,  // Temporary preview while editing device name
                 resetEntityIds: false,
-                resetPreviewing: false,
+                planning: false,  // a plan refresh is pending
                 renamingDevice: false,  // Loading state for device rename
                 syncingZ2m: false,  // Loading state for Z2M name sync
                 applyingEntityId: null,  // ID of entity currently being renamed
-                previewVersion: 0,  // Incremented to force Alpine reactivity on preview changes
+                devicePlan: null,  // server plan for the selected device while it is edited
+                planGeneration: 0,  // discards plan responses a newer refresh replaced
                 batchRename: {
                     mode: false,
                     showReview: false,
@@ -2976,9 +2975,6 @@
 
                 // Stats
                 stats: {},
-
-                // Suffix mappings (user-defined translations for entity suffixes)
-                suffixMappings: {},
 
                 // Delete modal state
                 deleteModal: {
@@ -3670,7 +3666,7 @@
                         entities = entities.filter(e => !e.disabled_by);
                     }
                     if (this.onlyChanges) {
-                        entities = entities.filter(e => this.entityListNeedsRename(e));
+                        entities = entities.filter(e => this.entityNeedsRename(e));
                     }
 
                     // Sort alphabetically by base_name or original_name (using browser locale)
@@ -3711,7 +3707,7 @@
 
                 // Computed: Count of entities that need renaming + Z2M-Geräte mit Namens-Drift
                 get pendingChangesCount() {
-                    const entityChanges = this.filteredEntities.filter(e => this.entityListNeedsRename(e)).length;
+                    const entityChanges = this.filteredEntities.filter(e => this.entityNeedsRename(e)).length;
                     const deviceChange = this.selectedDeviceData && this.deviceNameNeedsRename(this.selectedDeviceData) ? 1 : 0;
                     const z2mDrift = this.filteredDevices.filter(d => d.z2m_drift).length;
                     return entityChanges + deviceChange + z2mDrift;
@@ -4111,56 +4107,40 @@
                 async loadHierarchy() {
                     this.loading = true;
                     try {
-                        // Load hierarchy and suffix mappings in parallel
-                        const [hierarchyResponse, mappingsResponse, namingResponse] = await Promise.all([
-                            fetch('api/hierarchy'),
-                            fetch('api/type_mappings'),
-                            fetch('api/naming_templates')
-                        ]);
-
-                        const data = await hierarchyResponse.json();
-                        const mappingsData = await mappingsResponse.json();
-                        const namingData = await namingResponse.json();
-
-                        if (data.error) {
-                            throw new Error(data.error);
+                        const response = await fetch('api/hierarchy');
+                        const data = await response.json();
+                        if (!response.ok || data.error) {
+                            throw new Error(data.error || 'Failed to load hierarchy');
                         }
 
-                        // Build suffix mappings FIRST (before hierarchy triggers re-render)
-                        // Only include USER OVERRIDES - system defaults are handled by getTypeMappingSuggestion()
-                        const newSuffixMappings = {};
-                        if (mappingsData.mappings) {
-                            for (const m of mappingsData.mappings) {
-                                if (m.has_user_override && m.effective_value) {
-                                    newSuffixMappings[m.key.toLowerCase()] = m.effective_value;
-                                }
-                            }
-                        }
-
-                        // Set both suffixMappings and hierarchy together
-                        // Use Object.assign to trigger a single reactivity update
+                        // Keep suffixes the user typed but has not applied yet.
+                        const previous = new Map(this.hierarchy.entities.map(e => [e.registry_id, e]));
+                        const entities = (data.entities || []).map(e => {
+                            const old = previous.get(e.registry_id);
+                            const entity = {...e, selected: false, _expanded: old?._expanded === true, _plan: null};
+                            if (old?._currentSuffix !== undefined) entity._currentSuffix = old._currentSuffix;
+                            return entity;
+                        });
                         Object.assign(this, {
-                            suffixMappings: newSuffixMappings,
-                            namingConfig: namingData,
                             hierarchy: {
                                 floors: data.floors || [],
                                 areas: data.areas || [],
                                 devices: data.devices || [],
-                                entities: (data.entities || []).map(e => ({...e, selected: false, _editing: false, _remember: false, _applying: false}))
+                                entities
                             },
-                            stats: data.stats || {}
+                            stats: data.stats || {},
+                            devicePlan: null
                         });
 
-                        // Precompute preview values for all entities (performance optimization)
-                        this.precomputeEntityPreviews();
-
-                        // selectedDeviceData ist eine gespeicherte Referenz -> aus der frisch
-                        // geladenen Liste neu auflösen, damit Detail-Ansicht/Drift-Box aktuell sind
+                        // selectedDeviceData is a stored reference: resolve it
+                        // from the fresh list so the detail view stays current.
                         if (this.selectedDevice) {
                             const updated = this.hierarchy.devices.find(d => d.id === this.selectedDevice);
                             if (updated) this.selectedDeviceData = updated;
                         }
-
+                        if (this.deviceEditActive || entities.some(e => e._currentSuffix !== undefined)) {
+                            this.schedulePlanRefresh();
+                        }
                     } catch (error) {
                         console.error('Error loading hierarchy:', error);
                         this.showMessage('Error loading data: ' + error.message, 'error');
@@ -4208,6 +4188,7 @@
                     this.selectedAreaData = area;
                     this.selectedDevice = null;
                     this.selectedDeviceData = null;
+                    this.devicePlan = null;
                     this.devicePreviewBaseName = null;  // Clear preview when switching areas
                     this.resetEntityIds = false;
                     this.deviceFilter = '';  // Reset device filter
@@ -4223,6 +4204,7 @@
                 selectDevice(device) {
                     this.selectedDevice = device.id;
                     this.selectedDeviceData = device;
+                    this.devicePlan = null;
                     this.devicePreviewBaseName = null;  // Clear preview when switching devices
                     this.resetEntityIds = false;
                     this.saveState();
@@ -4261,12 +4243,7 @@
 
                 updateDeviceBaseNamePreview(value) {
                     this.devicePreviewBaseName = value;
-                    // A normal device rename cascades into every generated
-                    // entity ID. Rebuild those previews with the edited device
-                    // base immediately; reset is only for discarding suffix
-                    // customizations, not for propagating the device rename.
-                    this.invalidateEntityPreviews();
-                    if (this.resetEntityIds) this.refreshSingleResetPreviews();
+                    this.schedulePlanRefresh();
                 },
 
                 batchDevicesForArea(areaId) {
@@ -4434,8 +4411,7 @@
                             owners.push({row, plan});
                             targets.set(plan.new_id, owners);
 
-                            const existing = this.hierarchy.entities.find(entity => entity.id === plan.new_id);
-                            if (plan.new_id !== plan.old_id && existing && existing.registry_id !== plan.registry_id) {
+                            if (plan.conflict) {
                                 row.conflicts.push(`${this.t('entity.id_conflict')}: ${plan.new_id}`);
                             }
                         }
@@ -4482,7 +4458,7 @@
                             body: JSON.stringify({
                                 devices: this.batchRenameReadyRows.map(row => ({
                                     device_id: row.device_id,
-                                    new_name: row.new_name,
+                                    base_name: row.base_name.trim(),
                                     reset_entity_ids: this.batchRename.resetEntityIds,
                                     reset_device_name: this.batchRename.resetDeviceNames,
                                     reset_entity_names: this.batchRename.resetEntityNames
@@ -4519,6 +4495,7 @@
                     this.batchRename.resetEntityIds = false;
                     this.batchRename.resetDeviceNames = false;
                     this.batchRename.resetEntityNames = false;
+                    this.discardEntityEdits();
                     await this.loadHierarchy();
                 },
 
@@ -4527,7 +4504,7 @@
                         .filter(device => device.status === 'failed')
                         .map(device => ({
                             device_id: device.device_id,
-                            new_name: device.new_name,
+                            ...(typeof device.base_name === 'string' ? {base_name: device.base_name} : {}),
                             reset_entity_ids: device.reset_entity_ids === true,
                             reset_device_name: device.reset_device_name === true,
                             reset_entity_names: device.reset_entity_names === true,
@@ -4559,6 +4536,7 @@
                     this.selectedDevice = virtualDeviceId;
                     this.selectedEntities = [];
                     this.selectedDeviceData = null;
+                    this.devicePlan = null;
                     this.devicePreviewBaseName = null;  // Clear preview when switching devices
                     this.resetEntityIds = false;
                     this.saveState();
@@ -4612,476 +4590,144 @@
                     return deviceBaseName;
                 },
 
-                // Get entity friendly name (full: Area + Device + Entity base)
-                getEntityFriendlyName(entity) {
-                    // Force Alpine to track translationsReady as dependency
-                    const _ = this.translationsReady;
-
-                    const parts = [];
-                    const domain = entity.id.split('.')[0];
-
-                    // Area
-                    const area = this.categoryMode === 'area'
-                        ? this.selectedAreaData
-                        : this.hierarchy.areas.find(item => item.id === entity.area_id);
-                    if (area) {
-                        parts.push(area.name);
-                    }
-
-                    // Device base name (use preview if editing)
-                    const device = this.selectedDeviceData;
-                    if (device && !this.isVirtualDevice(this.selectedDevice)) {
-                        const deviceBase = this.devicePreviewBaseName !== null ? this.devicePreviewBaseName : device.base_name;
-                        parts.push(deviceBase);
-                    }
-
-                    // Entity suffix (uses shared logic)
-                    parts.push(this.getEntitySuffix(entity));
-
-                    return parts.filter(p => p).join(' ');
-                },
-
-                // Get entity display name (short - just the entity suffix)
+                // Short entity name for the breadcrumb: the suffix the plan uses
                 getEntityDisplayName(entity) {
-                    // Force Alpine to track translationsReady as dependency
-                    const _ = this.translationsReady;
-                    return this.getEntitySuffix(entity);
+                    return entity.suffix || entity.original_name || entity.id;
                 },
 
-                // Get new entity ID
-                getNewEntityId(entity) {
-                    // Backend-computed slug is the single source of truth (see fetchNormalized).
-                    return entity._previewId || entity.id;
+                // === Rename plans ===
+                // The server plans every rename: the hierarchy, the previews and
+                // the jobs run the same planner. The page only shows those plans
+                // and sends what the user typed (a device base name, entity
+                // suffixes and options), never names or IDs it built itself.
+
+                // The device base name as typed, or the current one.
+                deviceBaseNameInput() {
+                    return (this.devicePreviewBaseName ?? this.selectedDeviceData?.base_name ?? '').trim();
                 },
 
-                getEntityListPreviewName(entity) {
-                    if (this.resetEntityIds && entity.device_id === this.selectedDevice) {
-                        return entity._resetPreviewName ?? this.t('messages.loading');
-                    }
-                    return entity._previewName ?? this.getEntityFriendlyName(entity);
+                // True while the selected device has a device-level edit, which
+                // the server plans for the device and all its entities at once.
+                get deviceEditActive() {
+                    const device = this.selectedDeviceData;
+                    if (!device || this.isVirtualDevice(this.selectedDevice)) return false;
+                    return this.resetEntityIds || this.deviceBaseNameInput() !== (device.base_name || '');
                 },
 
-                getEntityListPreviewId(entity) {
-                    if (this.resetEntityIds && entity.device_id === this.selectedDevice) {
-                        return entity._resetPreviewId || entity.id;
-                    }
-                    return entity._previewId || this.getNewEntityId(entity);
+                // The suffix the user typed for an entity, or null if none.
+                entitySuffixEdit(entity) {
+                    return entity._currentSuffix === undefined ? null : entity._currentSuffix.trim();
                 },
 
-                entityListNeedsRename(entity) {
-                    if (!this.resetEntityIds || entity.device_id !== this.selectedDevice) {
-                        return this.entityNeedsRename(entity);
-                    }
-                    if (this.resetPreviewing || entity._resetPreviewName === null ||
-                        entity._resetPreviewName === undefined || !entity._resetPreviewId) {
-                        return true;
-                    }
-                    return entity.id !== entity._resetPreviewId || entity.original_name !== entity._resetPreviewName;
+                // The plan for an entity: from the device preview while the
+                // device is edited, from the entity preview while its suffix is
+                // edited, else as the hierarchy planned it.
+                entityPlan(entity) {
+                    const devicePlan = this.devicePlan?.entities?.[entity.id];
+                    if (devicePlan) return devicePlan;
+                    if (entity._plan) return entity._plan;
+                    return {
+                        old_id: entity.id,
+                        new_id: entity.suggested_entity_id || entity.id,
+                        new_name: entity.suggested_name ?? entity.original_name,
+                        suffix: entity.suffix,
+                        changed: entity.needs_rename === true,
+                        conflict: entity.id_conflict === true
+                    };
                 },
 
-                async refreshSingleResetPreviews() {
-                    const requestVersion = (this.singleResetPreviewVersion || 0) + 1;
-                    this.singleResetPreviewVersion = requestVersion;
-                    if (!this.resetEntityIds || !this.selectedDeviceData) {
-                        this.resetPreviewing = false;
-                        this.previewVersion++;
-                        return;
-                    }
+                entityNeedsRename(entity) {
+                    return this.entityPlan(entity).changed === true;
+                },
 
-                    this.resetPreviewing = true;
-                    try {
-                        const entities = [...this.entitiesForDevice(this.selectedDevice)];
-                        const deviceBase = (this.devicePreviewBaseName ?? this.selectedDeviceData.base_name ?? '').trim();
-                        const contexts = entities.map(entity => {
-                            const nativeSuffix = entity.native_base_name ?? entity.base_name ?? '';
-                            // Same as the rename job: an ID reset applies learned translations.
-                            const mapped = this.getUserSuffixMapping(nativeSuffix, entity.id.split('.')[0]);
-                            const context = this.entityNamingContext(entity, mapped ?? nativeSuffix);
-                            context.device = deviceBase;
-                            return context;
-                        });
-                        const response = await fetch('api/naming_templates/preview_batch', {
+                entityHasConflict(entity) {
+                    return this.entityNeedsRename(entity) && this.entityPlan(entity).conflict === true;
+                },
+
+                // Plan again after an edit; debounced, and only the newest
+                // response is used.
+                schedulePlanRefresh() {
+                    clearTimeout(this._planTimer);
+                    this.planning = true;
+                    const generation = ++this.planGeneration;
+                    this._planTimer = setTimeout(() => this.refreshPlans(generation), 200);
+                },
+
+                async refreshPlans(generation) {
+                    const postJson = async (url, body) => {
+                        const response = await fetch(url, {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({templates: this.namingConfig.templates, contexts})
+                            body: JSON.stringify(body)
                         });
                         const data = await response.json();
-                        if (!response.ok) throw new Error(data.error || 'Failed to preview entity reset');
-                        if (requestVersion !== this.singleResetPreviewVersion || !this.resetEntityIds) return;
-                        entities.forEach((entity, index) => {
-                            entity._resetPreviewName = data.rendered[index].entity_name;
-                            entity._resetPreviewId = data.rendered[index].entity_id;
-                        });
-                        this.previewVersion++;
-                    } catch (error) {
-                        if (requestVersion === this.singleResetPreviewVersion) {
-                            this.showMessage(error.message, 'error');
-                        }
-                    } finally {
-                        if (requestVersion === this.singleResetPreviewVersion) {
-                            this.resetPreviewing = false;
-                            this.previewVersion++;
-                        }
-                    }
-                },
-
-                // Live preview versions - use _editValue for real-time updates
-                getEntityFriendlyNameLive(entity) {
-                    const parts = [];
-
-                    // Area
-                    const area = this.categoryMode === 'area'
-                        ? this.selectedAreaData
-                        : this.hierarchy.areas.find(item => item.id === entity.area_id);
-                    if (area) {
-                        parts.push(area.name);
-                    }
-
-                    // Device base name (use preview if editing)
-                    const device = this.selectedDeviceData;
-                    if (device && !this.isVirtualDevice(this.selectedDevice)) {
-                        const deviceBase = this.devicePreviewBaseName !== null ? this.devicePreviewBaseName : device.base_name;
-                        parts.push(deviceBase);
-                    }
-
-                    // Entity: use _editValue for live preview (override_name intentionally ignored)
-                    const entitySuffix = entity._editValue || entity.base_name || entity.device_class || entity.id.split('.').pop();
-                    parts.push(entitySuffix);
-
-                    return parts.filter(p => p).join(' ');
-                },
-
-                getNewEntityIdLive(entity) {
-                    // Backend-computed slug is the single source of truth (see fetchNormalized).
-                    return entity._previewId || entity.id;
-                },
-
-                // Normalize display names to entity-ID slugs via the backend.
-                // The backend (normalize_name / slugify) is the single source of truth for
-                // the naming convention -- the frontend must NOT reimplement the slug rules,
-                // otherwise the two drift apart (e.g. accented characters get stripped here).
-                async fetchNormalized(names) {
-                    if (!names.length) return [];
+                        if (!response.ok) throw new Error(data.error || 'Failed to preview rename');
+                        return data;
+                    };
                     try {
-                        const resp = await fetch('api/normalize', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ names })
-                        });
-                        if (!resp.ok) throw new Error('normalize HTTP ' + resp.status);
-                        const data = await resp.json();
-                        return Array.isArray(data.normalized) ? data.normalized : names.map(() => '');
-                    } catch (e) {
-                        console.error('normalize failed', e);
-                        return names.map(() => '');
-                    }
-                },
-
-                // Build the entity ID from a domain and a backend-provided slug.
-                composeEntityId(entity, slug) {
-                    const domain = entity.id.split('.')[0];
-                    return slug ? `${domain}.${slug}` : entity.id;
-                },
-
-                // Check if entity needs rename (uses entity's own device/area context)
-                entityNeedsRename(entity) {
-                    // Touch previewVersion to ensure Alpine re-evaluates when previews change
-                    const _ = this.previewVersion;
-
-                    // Entity was just renamed in this session - no further changes needed
-                    if (entity._justRenamed) {
-                        return false;
-                    }
-
-                    // Use cached preview values (computed once in precomputeEntityPreviews)
-                    const newName = entity._previewName ?? this.getEntityFriendlyNameForEntity(entity);
-                    const newId = entity._previewId || this.getNewEntityIdForEntity(entity);
-                    const explicitEdit = entity._currentSuffix !== undefined;
-                    const renameName = this.entityNameForRename(entity, newName);
-
-                    if (entity.id !== newId) return true;
-                    return this.entityRegistryNameNeedsUpdate(entity, renameName, explicitEdit);
-                },
-
-                sameEntityBaseName(left, right) {
-                    const normalize = value => (value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-                    return normalize(left) === normalize(right);
-                },
-
-                entityNameForRename(entity, generatedName) {
-                    // An explicit edit wins even when it renders to an empty
-                    // string. Empty suppresses HA's integration-provided name.
-                    if (entity._currentSuffix !== undefined) {
-                        return generatedName;
-                    }
-                    if (entity.user_name !== null && entity.user_name !== undefined &&
-                        this.sameEntityBaseName(entity.user_name, this.getEntitySuffix(entity))) {
-                        return entity.user_name;
-                    }
-                    return generatedName;
-                },
-
-                entityRegistryNameNeedsUpdate(entity, desiredName, explicitEdit = false) {
-                    if (desiredName === null) {
-                        return entity.user_name !== null && entity.user_name !== undefined;
-                    }
-                    if (explicitEdit) {
-                        return entity.user_name !== desiredName;
-                    }
-                    if (entity.user_name !== null && entity.user_name !== undefined) {
-                        return entity.user_name !== desiredName;
-                    }
-                    return entity.original_name !== desiredName;
-                },
-
-                // Get friendly name using entity's own device/area (not selected)
-                getEntityFriendlyNameForEntity(entity) {
-                    if (entity.suggested_name !== null && entity.suggested_name !== undefined &&
-                        entity._currentSuffix === undefined) {
-                        return entity.suggested_name;
-                    }
-                    const parts = [];
-
-                    // Find entity's device
-                    const device = entity.device_id
-                        ? this.hierarchy.devices.find(d => d.id === entity.device_id)
-                        : null;
-
-                    // Find area (from device or entity)
-                    const areaId = device?.area_id || entity.area_id;
-                    const area = areaId
-                        ? this.hierarchy.areas.find(a => a.id === areaId)
-                        : null;
-
-                    // Area
-                    if (area) {
-                        parts.push(area.name);
-                    }
-
-                    // Device base name
-                    if (device) {
-                        parts.push(device.base_name);
-                    }
-
-                    // Entity suffix (uses shared logic)
-                    parts.push(this.getEntitySuffix(entity));
-
-                    return parts.filter(p => p).join(' ');
-                },
-
-                // Get new entity ID using entity's own context
-                getNewEntityIdForEntity(entity) {
-                    // Backend-computed slug is the single source of truth (see fetchNormalized).
-                    return entity._previewId || entity.id;
-                },
-
-                // Precompute preview values for all entities (called once after loading)
-                precomputeEntityPreviews() {
-                    if (!this.hierarchy?.entities) return;
-
-                    const pending = [];
-                    const mapped = [];
-                    for (const entity of this.hierarchy.entities) {
-                        // Skip if already computed (e.g. from user edit) or just renamed
-                        if ((entity._previewName !== null && entity._previewName !== undefined) || entity._justRenamed) continue;
-
-                        // Backend suggestions use the currently saved device
-                        // name. While that name is being edited, render every
-                        // affected entity from the live device context instead.
-                        const usesEditedDeviceName = this.devicePreviewBaseName !== null &&
-                            entity.device_id === this.selectedDevice;
-                        if (usesEditedDeviceName) {
-                            const suffix = this.getEntitySuffix(entity);
-                            entity._previewName = this.renderNamingTemplate(
-                                this.namingConfig.templates.entity_name,
-                                this.entityNamingContext(entity, suffix)
+                        const edited = this.hierarchy.entities.filter(e => e._currentSuffix !== undefined);
+                        const deviceId = this.deviceEditActive ? this.selectedDevice : null;
+                        let devicePlan = null;
+                        if (deviceId) {
+                            const entitySuffixes = Object.fromEntries(
+                                edited.filter(e => e.device_id === deviceId).map(e => [e.id, this.entitySuffixEdit(e)])
                             );
-                            entity._previewId = null;
-                            mapped.push({entity, suffix});
-                            continue;
+                            const data = await postJson('api/rename_devices/preview', {
+                                devices: [{
+                                    device_id: deviceId,
+                                    base_name: this.deviceBaseNameInput(),
+                                    reset_entity_ids: this.resetEntityIds,
+                                    ...(Object.keys(entitySuffixes).length ? {entity_suffixes: entitySuffixes} : {})
+                                }]
+                            });
+                            const plan = (data.devices || [])[0];
+                            if (!plan || plan.error) throw new Error(plan?.error || 'Failed to preview rename');
+                            devicePlan = {...plan, entities: Object.fromEntries(plan.entities.map(e => [e.old_id, e]))};
                         }
 
-                        // User mappings take priority over backend suggestions.
-                        // They are UI-managed and therefore must be supplied as
-                        // the entity context when requesting the exact preview.
-                        const domain = entity.id.split('.')[0];
-                        const mappedSuffix = this.getUserSuffixMapping(entity.base_name, domain);
-                        const explicitSuffix = mappedSuffix !== null
-                            ? mappedSuffix
-                            : (entity.user_name !== null && entity.user_name !== undefined ? entity.base_name : null);
-                        if (explicitSuffix !== null) {
-                            entity._previewName = this.renderNamingTemplate(
-                                this.namingConfig.templates.entity_name,
-                                this.entityNamingContext(entity, explicitSuffix)
-                            );
-                            entity._previewId = null;
-                            mapped.push({entity, suffix: explicitSuffix});
-                            continue;
+                        const singles = edited.filter(e => e.device_id !== deviceId || !deviceId);
+                        let singlePlans = {};
+                        if (singles.length) {
+                            const data = await postJson('api/rename_entities/preview', {
+                                entities: singles.map(e => ({entity_id: e.id, suffix: this.entitySuffixEdit(e)}))
+                            });
+                            singlePlans = Object.fromEntries((data.entities || []).map(plan => [plan.old_id, plan]));
                         }
-
-                        // Friendly-name composition stays client-side; only the slug comes
-                        // from the backend (source of truth).
-                        entity._previewName = entity.suggested_name ?? this.getEntityFriendlyNameForEntity(entity);
-                        if (entity.suggested_entity_id) {
-                            entity._previewId = entity.suggested_entity_id;
-                            continue;
+                        if (generation !== this.planGeneration) return;
+                        this.devicePlan = devicePlan;
+                        for (const entity of this.hierarchy.entities) {
+                            entity._plan = singlePlans[entity.id] || null;
                         }
-                        pending.push(entity);
+                    } catch (error) {
+                        if (generation === this.planGeneration) this.showMessage(error.message, 'error');
+                    } finally {
+                        if (generation === this.planGeneration) this.planning = false;
                     }
-                    if (mapped.length) {
-                        Promise.all(mapped.map(item => this.previewEntityNaming(item.entity, item.suffix)))
-                            .then(results => {
-                                mapped.forEach((item, index) => {
-                                    item.entity._previewName = results[index].entity_name;
-                                    item.entity._previewId = results[index].entity_id;
-                                });
-                                this.previewVersion++;
-                            })
-                            .catch(error => console.error('Mapped entity preview failed', error));
-                    }
-
-                    if (!pending.length) return;
-
-                    this.fetchNormalized(pending.map(e => e._previewName)).then(slugs => {
-                        pending.forEach((entity, i) => {
-                            entity._previewId = this.composeEntityId(entity, slugs[i]);
-                        });
-                        // Force Alpine to re-evaluate dependent expressions
-                        this.previewVersion++;
-                    });
                 },
 
-                // Invalidate cached previews (call after rename to refresh conflict detection)
-                invalidateEntityPreviews() {
-                    if (!this.hierarchy?.entities) return;
-
+                // Forget typed suffixes, e.g. after they were applied.
+                discardEntityEdits() {
                     for (const entity of this.hierarchy.entities) {
-                        // Don't invalidate entities that were just renamed or are being edited
-                        if (entity._justRenamed || entity._currentSuffix !== undefined) continue;
-
-                        entity._previewName = null;
-                        entity._previewId = null;
+                        delete entity._currentSuffix;
+                        entity._plan = null;
                     }
-                    // Recompute all previews
-                    this.precomputeEntityPreviews();
                 },
 
-                // Check if the target entity ID is already taken by another entity
-                isEntityIdTaken(entity) {
-                    const newId = entity._previewId || this.getNewEntityIdForEntity(entity);
-                    if (newId === entity.id) return false; // Same ID, no conflict
-                    return this.hierarchy.entities.some(e => e.id === newId && e.registry_id !== entity.registry_id);
-                },
-
-                isEntityListIdTaken(entity) {
-                    const newId = this.getEntityListPreviewId(entity);
-                    if (newId === entity.id) return false;
-                    return this.hierarchy.entities.some(e => e.id === newId && e.registry_id !== entity.registry_id);
-                },
-
-                renderNamingTemplate(template, context) {
-                    if (!template) return '';
-                    return template
-                        .replace(/\{([a-z_]+)\}/g, (_, key) => context[key] || '')
-                        .replace(/\s+/g, ' ')
-                        .replace(/(?:\s*[-–—|/·]\s*){2,}/g, ' - ')
-                        .replace(/^[\s_\-–—|/·.,]+|[\s_\-–—|/·.,]+$/g, '');
-                },
-
-                baseNamingContext(area, device) {
-                    const floor = this.hierarchy.floors.find(f => f.id === area?.floor_id);
-                    return {
-                        floor: floor?.name || '',
-                        floor_id: floor?.id || '',
-                        area: area?.name || '',
-                        area_id: area?.id || '',
-                        device: device?.base_name || '',
-                        device_id: device?.id || '',
-                        entity: '',
-                        entity_id: '',
-                        domain: '',
-                        device_class: '',
-                        manufacturer: device?.manufacturer || '',
-                        model: device?.model || '',
-                        integration: device?.integrations?.[0] || ''
-                    };
-                },
-
-                deviceNamingContext(device, baseName = null) {
-                    const area = this.hierarchy.areas.find(a => a.id === device?.area_id);
-                    return {
-                        ...this.baseNamingContext(area, device),
-                        device: baseName !== null ? baseName : (device?.base_name || '')
-                    };
-                },
-
-                renderDeviceName(device, baseName = null) {
-                    const template = this.namingConfig?.templates?.device_name || '{area} {device}';
-                    return this.renderNamingTemplate(template, this.deviceNamingContext(device, baseName));
-                },
-
-                entityNamingContext(entity, suffix = null) {
-                    const device = entity?.device_id
-                        ? this.hierarchy.devices.find(d => d.id === entity.device_id)
-                        : null;
-                    const areaId = entity?.area_id || device?.area_id;
-                    const area = this.hierarchy.areas.find(a => a.id === areaId);
-                    const domain = entity?.id?.split('.')[0] || '';
-                    const context = {
-                        ...this.baseNamingContext(area, device),
-                        entity: suffix !== null ? suffix : this.getEntitySuffix(entity),
-                        entity_id: entity?.id?.split('.').pop() || '',
-                        domain,
-                        device_class: entity?.device_class || '',
-                        integration: entity?.platform || device?.integrations?.[0] || ''
-                    };
-                    if (device?.id === this.selectedDevice && this.devicePreviewBaseName !== null) {
-                        context.device = this.devicePreviewBaseName;
-                    }
-                    return context;
-                },
-
-                async previewEntityNaming(entity, suffix = null) {
-                    const response = await fetch('api/naming_templates/preview', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            templates: this.namingConfig.templates,
-                            context: this.entityNamingContext(entity, suffix)
-                        })
-                    });
-                    const data = await response.json();
-                    if (!response.ok) throw new Error(data.error || 'Failed to preview naming templates');
-                    return data.rendered;
-                },
-
-                // Check if device needs rename
                 getExpectedDeviceName(device) {
                     if (!device) return '';
-                    const deviceBase = (device.id === this.selectedDevice && this.devicePreviewBaseName !== null)
-                        ? this.devicePreviewBaseName
-                        : device.base_name;
-                    return this.renderDeviceName(device, deviceBase) || device.name;
+                    if (this.devicePlan?.device_id === device.id) return this.devicePlan.new_name;
+                    return device.suggested_name || device.name;
                 },
 
-                // Check if device name itself needs to change
                 deviceNameNeedsRename(device) {
                     if (!device) return false;
-                    const expectedName = this.getExpectedDeviceName(device);
-                    return device.name !== expectedName;
+                    return device.name !== this.getExpectedDeviceName(device);
                 },
 
                 deviceNeedsRename(device) {
-                    // Check if device name needs rename
-                    if (this.deviceNameNeedsRename(device)) {
-                        return true;
-                    }
-
-                    // Z2M-Namens-Drift zählt als Änderung (auch ohne HA-Rename)
-                    if (device.z2m_drift) {
-                        return true;
-                    }
-
+                    if (this.deviceNameNeedsRename(device)) return true;
+                    // A drifted Z2M name counts as a change, even without an HA rename.
+                    if (device.z2m_drift) return true;
                     // Check entities (respecting showDisabled filter)
                     return this.entitiesForDevice(device.id)
                         .some(e => (this.showDisabled || !e.disabled_by) && this.entityNeedsRename(e));
@@ -5090,250 +4736,40 @@
                 // Check if any device/entity in an area needs renaming
                 areaNeedsRename(area) {
                     if (!area) return false;
-
-                    // Get all devices in this area
-                    const devicesInArea = this.hierarchy.devices.filter(d => d.area_id === area.id);
-
-                    // Check if any device needs rename
-                    for (const device of devicesInArea) {
-                        if (this.deviceNeedsRename(device)) {
-                            return true;
-                        }
+                    if (this.hierarchy.devices.some(d => d.area_id === area.id && this.deviceNeedsRename(d))) {
+                        return true;
                     }
-
                     // Also check entities without devices that belong to this area
-                    const entitiesInArea = this.hierarchy.entities
+                    return this.hierarchy.entities
                         .filter(e => !e.device_id && e.area_id === area.id)
-                        .filter(e => this.showDisabled || !e.disabled_by);
-
-                    for (const entity of entitiesInArea) {
-                        if (this.entityNeedsRename(entity)) {
-                            return true;
-                        }
-                    }
-
-                    return false;
+                        .filter(e => this.showDisabled || !e.disabled_by)
+                        .some(e => this.entityNeedsRename(e));
                 },
 
-                // Known type patterns from entity_id suffixes
-                TYPE_PATTERNS: {
-                    '_battery': 'battery',
-                    '_temperature': 'temperature',
-                    '_humidity': 'humidity',
-                    '_power': 'power',
-                    '_energy': 'energy',
-                    '_voltage': 'voltage',
-                    '_current': 'current',
-                    '_motion': 'motion',
-                    '_occupancy': 'occupancy',
-                    '_illuminance': 'illuminance',
-                    '_linkquality': 'linkquality',
-                    '_pressure': 'pressure',
-                    '_door': 'door',
-                    '_window': 'window',
-                    '_contact': 'contact',
-                    '_update': 'update',
-                },
-
-                // Domain-based defaults
-                DOMAIN_TYPES: {
-                    'light': 'light',
-                    'switch': 'switch',
-                    'climate': 'climate',
-                    'cover': 'cover',
-                    'fan': 'fan',
-                    'lock': 'lock',
-                    'vacuum': 'vacuum',
-                    'remote': 'remote',
-                },
-
-                // Detect type from entity (device_class > pattern > domain)
-                detectEntityType(entity) {
-                    // 1. device_class is most reliable
-                    if (entity.device_class) {
-                        return { type: entity.device_class, confidence: 'high', source: 'device_class' };
-                    }
-
-                    // 2. Pattern match on entity_id
-                    const entityIdLower = entity.id.toLowerCase();
-                    for (const [pattern, type] of Object.entries(this.TYPE_PATTERNS)) {
-                        if (entityIdLower.includes(pattern)) {
-                            return { type, confidence: 'medium', source: 'pattern' };
-                        }
-                    }
-
-                    // 3. Domain-based default
-                    const domain = entity.id.split('.')[0];
-                    if (this.DOMAIN_TYPES[domain]) {
-                        return { type: this.DOMAIN_TYPES[domain], confidence: 'high', source: 'domain' };
-                    }
-
-                    // 4. Unknown
-                    return { type: null, confidence: 'low', source: 'unknown' };
-                },
-
-                // Get type suggestion
-                getTypeSuggestion(entity) {
-                    const detected = this.detectEntityType(entity);
-                    return detected.type || 'Enter type...';
-                },
-
-                // Get type key for "Remember for all"
-                getTypeKey(entity) {
-                    const detected = this.detectEntityType(entity);
-                    return detected.type || entity.id.split('_').pop();
-                },
-
-                // Get confidence level
-                getConfidenceLevel(entity) {
-                    return this.detectEntityType(entity).confidence;
-                },
-
-                // Group entities by detected type
-                get groupedEntities() {
-                    const groups = {};
-
-                    for (const entity of this.filteredEntities) {
-                        const detected = this.detectEntityType(entity);
-                        const key = detected.type || '__unknown__';
-
-                        if (!groups[key]) {
-                            groups[key] = {
-                                type: key,
-                                confidence: detected.confidence,
-                                entities: [],
-                                allSelected: false
-                            };
-                        }
-                        groups[key].entities.push(entity);
-                    }
-
-                    // Sort by confidence (high first) then by type name
-                    const sortOrder = { high: 0, medium: 1, low: 2 };
-                    return Object.values(groups).sort((a, b) => {
-                        const confDiff = sortOrder[a.confidence] - sortOrder[b.confidence];
-                        if (confDiff !== 0) return confDiff;
-                        return a.type.localeCompare(b.type);
-                    });
-                },
-
-                // Toggle all entities in a group
-                toggleGroupSelection(group) {
-                    const allSelected = group.entities.every(e => e.selected);
-                    group.entities.forEach(e => e.selected = !allSelected);
-                },
-
-                // Apply suggestion to all entities in a group
-                // Uses base_name (stripped from original friendly name) as primary suggestion
-                async applyToGroup(group) {
-                    // Select all entities in group (no override_name needed - uses base_name/type mappings)
-                    for (const entity of group.entities) {
-                        entity.selected = true;
-                    }
-                    this.showMessage(`Selected ${group.entities.length} entities`, 'success');
-                },
-
-                // Toggle entity selection
-                toggleEntitySelection(entity) {
-                    entity.selected = !entity.selected;
-                },
-
-                // Select all entities
-                selectAllEntities() {
-                    this.filteredEntities.forEach(e => e.selected = true);
-                },
-
-                // Deselect all entities
-                deselectAllEntities() {
-                    this.filteredEntities.forEach(e => e.selected = false);
-                },
-
-                // Accept suggestion - just select the entity for renaming (no overrides needed)
-                acceptSuggestion(entity) {
-                    entity.selected = true;
-                },
-
-                // Quick apply entity rename
+                // Rename one entity now, planned by the server.
                 async quickApplyEntity(entity) {
-                    if (!entity || this.applyingEntityId) return;
-
-                    // Trim suffix before saving
-                    if (entity._currentSuffix !== undefined) {
-                        entity._currentSuffix = entity._currentSuffix.trim();
-                        try {
-                            // Do not use a slug from the previous keystroke if
-                            // the check button is clicked before the debounce
-                            // finishes. Resolve both fields from one fresh
-                            // backend preview.
-                            const rendered = await this.previewEntityNaming(entity, entity._currentSuffix);
-                            entity._previewName = rendered.entity_name;
-                            entity._previewId = rendered.entity_id;
-                        } catch (error) {
-                            this.showMessage('Error: ' + error.message, 'error');
-                            return;
-                        }
-                    }
-
-                    // Check for conflicts
-                    if (this.isEntityIdTaken(entity)) {
-                        this.showMessage('Entity ID already exists', 'error');
-                        return;
-                    }
-
-                    // Use preview values if available (from expanded edit), otherwise calculate using entity's own context
-                    const newId = entity._previewId || this.getNewEntityIdForEntity(entity);
-                    const newName = entity._previewName ?? this.getEntityFriendlyNameForEntity(entity);
-                    const renameName = this.entityNameForRename(entity, newName);
-                    const idChanged = entity.id !== newId;
-                    const nameChanged = this.entityRegistryNameNeedsUpdate(
-                        entity,
-                        renameName,
-                        entity._currentSuffix !== undefined
-                    );
-
-                    if (!idChanged && !nameChanged) {
-                        this.showMessage('No changes needed', 'info');
-                        return;
-                    }
-
+                    if (!entity || this.applyingEntityId || this.planning || this.deviceEditActive) return;
+                    const suffix = this.entitySuffixEdit(entity);
                     this.applyingEntityId = entity.id;
                     try {
-                        // Note: No entity-specific overrides are saved - only type mappings are used
-                        // Rename in HA
                         const response = await fetch('api/rename_entity', {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                                old_entity_id: entity.id,
-                                new_entity_id: idChanged ? newId : null,
-                                new_friendly_name: renameName
-                            })
+                            body: JSON.stringify({entity_id: entity.id, ...(suffix !== null ? {suffix} : {})})
                         });
-
                         const data = await response.json();
-                        if (data.success) {
-                            // Update local entity data
-                            entity.id = newId;
-                            entity.user_name = renameName;
-                            entity.original_name = renameName;
-                            // Update base_name to the new suffix so input field shows correct value
-                            if (entity._currentSuffix !== undefined) {
-                                entity.base_name = entity._currentSuffix;
-                            }
-                            entity._expanded = false;
-                            entity._previewName = null;
-                            entity._previewId = null;
-                            entity._currentSuffix = undefined;
-                            entity._justRenamed = true;  // Mark as renamed so it doesn't show as needing change
-
-                            // Recompute previews for other entities (IDs may have changed)
-                            this.invalidateEntityPreviews();
-
-                            this.showMessage(`Renamed to "${newName}"`, 'success');
-                            this.showActionRequired(data.action_required, `Renamed to "${newName}"`);
+                        if (!response.ok || !data.success) throw new Error(data.error || 'Rename failed');
+                        delete entity._currentSuffix;
+                        entity._plan = null;
+                        entity._expanded = false;
+                        if (data.skipped) {
+                            this.showMessage('No changes needed', 'info');
                         } else {
-                            throw new Error(data.error || 'Rename failed');
+                            const message = `Renamed to "${data.new_name}"`;
+                            this.showMessage(message, 'success');
+                            this.showActionRequired(data.action_required, message);
                         }
+                        await this.loadHierarchy();
                     } catch (error) {
                         this.showMessage('Error: ' + error.message, 'error');
                     } finally {
@@ -5341,171 +4777,39 @@
                     }
                 },
 
-                // Toggle entity expand state
                 toggleEntityExpand(entity) {
                     entity._expanded = !entity._expanded;
-                    if (entity._expanded && entity._currentSuffix === undefined) {
-                        // Initialize preview with shared suffix logic (same as collapsed view)
-                        const initialSuffix = this.getEntitySuffix(entity);
-                        this.updateEntityPreview(entity, initialSuffix);
-                    }
                 },
 
-                // Update live preview while typing
+                // The user typed a suffix: plan the entity (or device) again.
                 updateEntityPreview(entity, suffix) {
                     entity._currentSuffix = suffix;
-                    const context = this.entityNamingContext(entity, suffix);
-                    entity._previewName = this.renderNamingTemplate(
-                        this.namingConfig.templates.entity_name,
-                        context
-                    );
-                    // The previous slug no longer describes the current input.
-                    entity._previewId = null;
-
-                    // Slug comes from the backend (source of truth), debounced so we don't
-                    // fire a request on every keystroke. The friendly-name preview updates
-                    // instantly; the ID follows a moment later.
-                    if (!this._normTimers) this._normTimers = {};
-                    const key = entity.registry_id || entity.id;
-                    clearTimeout(this._normTimers[key]);
-                    this._normTimers[key] = setTimeout(() => {
-                        this.previewEntityNaming(entity, suffix).then(rendered => {
-                            entity._previewName = rendered.entity_name;
-                            entity._previewId = rendered.entity_id;
-                            this.previewVersion++;
-                        });
-                    }, 200);
-
-                    // Force Alpine to re-evaluate dependent expressions
-                    this.previewVersion++;
+                    this.schedulePlanRefresh();
                 },
 
-                // Get type mapping suggestion for an entity
-                // Get the correct suffix for an entity (shared logic for display and editing)
-                getEntitySuffix(entity) {
-                    const domain = entity.id.split('.')[0];
-                    const userMapping = this.getUserSuffixMapping(entity.base_name, domain);
-                    if (userMapping) {
-                        return userMapping;
-                    }
-                    const baseName = entity.base_name || '';
-                    if (!baseName && entity.has_entity_name) {
-                        return '';
-                    }
-                    if (!baseName || baseName.toLowerCase() === domain) {
-                        return this.getTypeMappingSuggestion(entity);
-                    }
-                    return baseName;
-                },
-
+                // The type suggestion for the magic-wand button: a learned
+                // translation, else the localized device class or domain.
                 getTypeMappingSuggestion(entity) {
-                    // Force Alpine to track translationsReady as dependency
+                    if (entity.mapped_suffix) return entity.mapped_suffix;
                     const _ = this.translationsReady;
-
-                    // Priority: 1. user suffix/domain mapping > 2. device_class > 3. domain type
-                    const domain = entity.id.split('.')[0];
-
-                    // 1. Check if there's a user-defined mapping for base_name or domain
-                    const userMapping = this.getUserSuffixMapping(entity.base_name, domain);
-                    if (userMapping) {
-                        return userMapping;
-                    }
-
-                    // 2. Check device_class
-                    if (entity.device_class) {
-                        const key = `type_mappings.${entity.device_class}`;
-                        const translated = this.t(key);
-                        return translated !== key
-                            ? translated
-                            : entity.device_class.charAt(0).toUpperCase() + entity.device_class.slice(1);
-                    }
-
-                    // 3. Fall back to domain translation
-                    const key = `type_mappings.${domain}`;
+                    const type = entity.device_class || entity.id.split('.')[0];
+                    const key = `type_mappings.${type}`;
                     const translated = this.t(key);
-                    return translated !== key ? translated : domain;
+                    if (translated !== key) return translated;
+                    return entity.device_class ? type.charAt(0).toUpperCase() + type.slice(1) : type;
                 },
 
                 hasUserSuffixMapping(entity) {
-                    const domain = entity.id.split('.')[0];
-                    return this.getUserSuffixMapping(entity.base_name, domain) !== null;
+                    return entity.mapped_suffix !== null && entity.mapped_suffix !== undefined;
                 },
 
-                // Check if there's a user suffix mapping for a base_name or domain (returns mapped value or null)
-                getUserSuffixMapping(baseName, domain = null) {
-                    if (!this.suffixMappings || Object.keys(this.suffixMappings).length === 0) {
-                        return null;
-                    }
-
-                    // 1. Check base_name mappings first
-                    if (baseName) {
-                        const baseNameLower = baseName.toLowerCase().trim();
-
-                        // Try exact lowercase match
-                        if (this.suffixMappings[baseNameLower]) {
-                            return this.suffixMappings[baseNameLower];
-                        }
-
-                        // Try with spaces instead of hyphens/underscores
-                        const baseNameSpaces = baseNameLower.replace(/[_-]/g, ' ');
-                        if (this.suffixMappings[baseNameSpaces]) {
-                            return this.suffixMappings[baseNameSpaces];
-                        }
-
-                        // Try with underscores
-                        const baseNameUnderscores = baseNameLower.replace(/[\s-]/g, '_');
-                        if (this.suffixMappings[baseNameUnderscores]) {
-                            return this.suffixMappings[baseNameUnderscores];
-                        }
-
-                        // Try with hyphens
-                        const baseNameHyphens = baseNameLower.replace(/[\s_]/g, '-');
-                        if (this.suffixMappings[baseNameHyphens]) {
-                            return this.suffixMappings[baseNameHyphens];
-                        }
-
-                        // The entity may already contain the translated value.
-                        // Treat that reverse match as correct instead of asking
-                        // the user to translate it again.
-                        const existingTranslation = Object.values(this.suffixMappings)
-                            .find(value => this.sameEntityBaseName(value, baseName));
-                        if (existingTranslation) {
-                            return baseName.trim();
-                        }
-
-                        // If base_name exists and is different from domain, don't fall back to domain mapping
-                        // The base_name is valid and should be used as-is
-                        if (baseNameLower !== domain?.toLowerCase()) {
-                            return null;
-                        }
-                    }
-
-                    // 2. Check domain mapping ONLY when base_name is empty or equals domain
-                    // (for cases like update -> Firmwareaktualisierung)
-                    if (domain) {
-                        const domainLower = domain.toLowerCase();
-                        if (this.suffixMappings[domainLower]) {
-                            return this.suffixMappings[domainLower];
-                        }
-                    }
-
-                    return null;
-                },
-
-                // Apply the type mapping suggestion to the suffix input
-                // This explicitly uses getTypeMappingSuggestion() because the user
-                // wants something OTHER than the current base_name
                 applySuggestion(entity) {
-                    const suggestion = this.getTypeMappingSuggestion(entity);
-                    entity._currentSuffix = suggestion;
-                    this.updateEntityPreview(entity, suggestion);
+                    this.updateEntityPreview(entity, this.getTypeMappingSuggestion(entity));
                 },
 
-                // Revert suffix to original value (override_name intentionally ignored)
+                // Back to the integration's suffix
                 revertEntitySuffix(entity) {
-                    const original = entity.native_base_name ?? entity.base_name ?? '';
-                    entity._currentSuffix = original;
-                    this.updateEntityPreview(entity, original);
+                    this.updateEntityPreview(entity, entity.native_base_name ?? entity.base_name ?? '');
                 },
 
                 // Remove HA's stored user-name override. This is deliberately
@@ -5513,28 +4817,20 @@
                 // suppress the integration name.
                 async resetEntityNameOverride(entity) {
                     if (!entity || this.applyingEntityId) return;
-
-                    const entityId = entity.id;
-                    const registryId = entity.registry_id;
-                    this.applyingEntityId = entityId;
+                    this.applyingEntityId = entity.id;
                     try {
                         const response = await fetch('api/rename_entity', {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                                old_entity_id: entityId,
-                                new_entity_id: null,
-                                new_friendly_name: null
-                            })
+                            body: JSON.stringify({entity_id: entity.id, reset_name: true})
                         });
                         const data = await response.json();
                         if (!response.ok || !data.success) {
                             throw new Error(data.error || 'Failed to reset entity name');
                         }
-
+                        delete entity._currentSuffix;
+                        entity._plan = null;
                         await this.loadHierarchy();
-                        const refreshed = this.hierarchy.entities.find(item => item.registry_id === registryId);
-                        if (refreshed) refreshed._expanded = true;
                         this.showMessage(this.t('entity.reset_name_override_done'), 'success');
                     } catch (error) {
                         this.showMessage('Error: ' + error.message, 'error');
@@ -5690,75 +4986,6 @@
                             this.showMessage(this.t('area.area_assigned') + ': ' + (area?.name || areaId), 'success');
                         } else {
                             throw new Error(data.error || 'Failed to assign area');
-                        }
-                    } catch (error) {
-                        this.showMessage('Error: ' + error.message, 'error');
-                    }
-                },
-
-                // Execute rename in HA (no entity-specific overrides are saved)
-                async saveEntitySuffix(entity) {
-                    if (!entity) return;
-
-                    try {
-                        // Friendly name reflects the (possibly just-typed) suffix preview;
-                        // the slug comes fresh from the backend (source of truth) to avoid a
-                        // debounce race with the live preview.
-                        const rendered = await this.previewEntityNaming(
-                            entity,
-                            entity._currentSuffix !== undefined ? entity._currentSuffix : null
-                        );
-                        const newName = rendered.entity_name;
-                        const newId = rendered.entity_id;
-                        const explicitEdit = entity._currentSuffix !== undefined;
-
-                        // Prevent renaming to an entity ID that another entity already uses
-                        if (newId !== entity.id &&
-                            this.hierarchy.entities.some(e => e.id === newId && e.registry_id !== entity.registry_id)) {
-                            this.showMessage(this.t('entity.id_conflict'), 'error');
-                            return;
-                        }
-
-                        // Check if rename is actually needed
-                        const idChanged = entity.id !== newId;
-                        const nameChanged = this.entityRegistryNameNeedsUpdate(entity, newName, explicitEdit);
-
-                        if (!idChanged && !nameChanged) {
-                            entity._expanded = false;
-                            this.showMessage('No rename needed', 'success');
-                            return;
-                        }
-
-                        // Execute the actual rename in HA
-                        const renameResponse = await fetch('api/rename_entity', {
-                            method: 'POST',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                                old_entity_id: entity.id,
-                                new_entity_id: idChanged ? newId : null,
-                                new_friendly_name: newName
-                            })
-                        });
-
-                        const renameData = await renameResponse.json();
-
-                        if (renameData.success) {
-                            entity._expanded = false;
-                            this.showMessage(`Renamed to "${newName}"`, 'success');
-                            this.showActionRequired(renameData.action_required, `Renamed to "${newName}"`);
-
-                            // Update local entity data
-                            entity.id = newId;
-                            entity.user_name = newName;
-                            entity.original_name = newName;
-                            // Update base_name to the new suffix so input field shows correct value
-                            if (entity._currentSuffix !== undefined) {
-                                entity.base_name = entity._currentSuffix;
-                            }
-                            entity._currentSuffix = undefined;
-                            entity._justRenamed = true;
-                        } else {
-                            throw new Error(renameData.error || 'Rename failed');
                         }
                     } catch (error) {
                         this.showMessage('Error: ' + error.message, 'error');
@@ -5931,6 +5158,7 @@
                     }
                     this.devicePreviewBaseName = null;
                     this.resetEntityIds = false;
+                    this.discardEntityEdits();
                     await this.loadHierarchy();
                     const id = deviceId || this.selectedDevice;
                     if (id) {
@@ -5939,14 +5167,19 @@
                     }
                 },
 
-                async renameDeviceInHA(newBaseName, entitySuffixes = {}) {
-                    if (!this.selectedDevice || this.isVirtualDevice(this.selectedDevice) || !newBaseName || this.renamingDevice) return;
-
-                    const newFullName = this.renderDeviceName(this.selectedDeviceData, newBaseName);
-
-                    if (this.selectedDeviceData.name === newFullName && !this.resetEntityIds) {
-                        this.showMessage('Device name already correct', 'info');
+                // Rename the selected device and all its entities as one job,
+                // with the suffixes typed so far.
+                async applyDeviceRename() {
+                    if (!this.selectedDevice || this.isVirtualDevice(this.selectedDevice) || this.renamingDevice) return;
+                    const baseName = this.deviceBaseNameInput();
+                    if (!baseName) {
+                        this.showMessage(this.t('batch_rename.empty_name'), 'error');
                         return;
+                    }
+                    const entitySuffixes = {};
+                    for (const entity of this.hierarchy.entities) {
+                        const suffix = entity.device_id === this.selectedDevice ? this.entitySuffixEdit(entity) : null;
+                        if (suffix !== null) entitySuffixes[entity.id] = suffix;
                     }
 
                     this.renamingDevice = true;
@@ -5957,7 +5190,7 @@
                             headers: {'Content-Type': 'application/json'},
                             body: JSON.stringify({
                                 device_id: this.selectedDevice,
-                                new_name: newFullName,
+                                base_name: baseName,
                                 reset_entity_ids: this.resetEntityIds,
                                 ...(Object.keys(entitySuffixes).length ? {entity_suffixes: entitySuffixes} : {})
                             })
@@ -6010,85 +5243,58 @@
                     }
                 },
 
-                // Note: saveEntityOverride was removed - entity-specific overrides are no longer used
-                // Only type mappings (via suffixMappings) are supported
-
-                // Learn type mapping
-                async learnMapping(typeKey, translation) {
-                    try {
-                        await fetch('api/learn_mapping', {
-                            method: 'POST',
-                            headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({
-                                type_key: typeKey,
-                                translation: translation
-                            })
-                        });
-                    } catch (error) {
-                        console.error('Error learning mapping:', error);
-                    }
-                },
-
-                // Sternchen im Entity-Edit: aktuelles Suffix als feste Übersetzung merken.
-                // Schlüssel = Original-Basisname (z.B. "effect color"), Wert = eingegebener Suffix.
+                // Star in the entity editor: remember the typed suffix as the
+                // translation of the entity's current suffix (e.g. "effect color").
                 async learnSuffixMapping(entity) {
-                    const current = entity._currentSuffix !== undefined ? entity._currentSuffix : (entity.base_name || '');
-                    const translation = (current || '').trim();
+                    const translation = (entity._currentSuffix ?? entity.suffix ?? '').trim();
                     const typeKey = (entity.base_name || '').toLowerCase().trim();
                     if (!typeKey || !translation) {
                         this.showMessage(this.t('entity.learn_mapping_empty'), 'error');
                         return;
                     }
-                    await this.learnMapping(typeKey, translation);
-                    // Mapping lokal übernehmen, damit gleiche Entities sofort die Übersetzung nutzen
-                    this.suffixMappings[typeKey] = translation;
-                    this.invalidateEntityPreviews();
+                    try {
+                        const response = await fetch('api/learn_mapping', {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({type_key: typeKey, translation})
+                        });
+                        if (!response.ok) {
+                            const data = await response.json().catch(() => ({}));
+                            throw new Error(data.error || 'Failed to save translation');
+                        }
+                    } catch (error) {
+                        this.showMessage('Error: ' + error.message, 'error');
+                        return;
+                    }
+                    // The translation now supplies this suffix; plan everything again.
+                    delete entity._currentSuffix;
+                    entity._plan = null;
+                    await this.loadHierarchy();
                     this.showMessage(this.t('entity.learn_mapping_saved') + ': ' + entity.base_name + ' → ' + translation, 'success');
                 },
 
-                // Execute ALL pending changes with batch processing to avoid timeouts
+                // Apply every pending change in the current view as one job.
                 async executeAllChanges() {
-                    // Device name edits and full resets use the device job so
-                    // associated helpers and every entity are handled together.
+                    if (this.planning) return;
+                    // A device edit, or a device name that differs from the
+                    // template, runs the device job: it renames the device and
+                    // every entity and helper together.
                     if (this.selectedDeviceData && !this.isVirtualDevice(this.selectedDevice)
-                        && (this.resetEntityIds || this.deviceNameNeedsRename(this.selectedDeviceData))) {
-                        const baseName = (this.devicePreviewBaseName ?? this.selectedDeviceData.base_name ?? '').trim();
-                        // Suffixes typed but not applied yet would otherwise be
-                        // lost: the device job regenerates every entity name.
-                        const entitySuffixes = {};
-                        for (const entity of this.hierarchy.entities) {
-                            if (entity.device_id === this.selectedDevice && entity._currentSuffix !== undefined) {
-                                entitySuffixes[entity.id] = entity._currentSuffix.trim();
-                            }
-                        }
-                        await this.renameDeviceInHA(baseName, entitySuffixes);
+                        && (this.deviceEditActive || this.deviceNameNeedsRename(this.selectedDeviceData))) {
+                        await this.applyDeviceRename();
                         return;
                     }
 
-                    // Find all entities that need renaming
-                    const entitiesToChange = this.filteredEntities.filter(e => this.entityListNeedsRename(e));
+                    const entitiesToChange = this.filteredEntities.filter(e => this.entityNeedsRename(e));
                     // Z2M devices in the current view whose Z2M name drifted from the HA name
-                    const z2mDriftDevices = this.filteredDevices.filter(d => d.z2m_drift);
-                    if (entitiesToChange.length === 0 && z2mDriftDevices.length === 0) {
+                    const driftDevices = this.filteredDevices.filter(d => d.z2m_drift).map(d => d.id);
+                    if (entitiesToChange.length === 0 && driftDevices.length === 0) {
                         this.showMessage('No changes to apply', 'info');
                         return;
                     }
 
-                    // Build the payload with entity details
-                    const allEntities = entitiesToChange.map(e => ({
-                        old_id: e.id,
-                        new_id: e._previewId || this.getNewEntityIdForEntity(e),
-                        new_name: this.entityNameForRename(
-                            e,
-                            e._previewName ?? this.getEntityFriendlyNameForEntity(e)
-                        ),
-                        registry_id: e.registry_id
-                    }));
-                    // Capture drift device ids so the completion handler can sync them after.
-                    const driftDevices = z2mDriftDevices.map(d => d.id);
-
                     // Only Z2M drift to fix, no entity renames: run it directly (fast).
-                    if (allEntities.length === 0) {
+                    if (entitiesToChange.length === 0) {
                         const z = await this.syncZ2mDrift(driftDevices);
                         if (z.failed > 0) this.showMessage(`${z.failed} Z2M failed`, 'error');
                         else if (z.synced > 0) this.showMessage(`${z.synced} Z2M synced`, 'success');
@@ -6096,12 +5302,16 @@
                         return;
                     }
 
+                    const entities = entitiesToChange.map(e => {
+                        const suffix = this.entitySuffixEdit(e);
+                        return {entity_id: e.id, ...(suffix !== null ? {suffix} : {})};
+                    });
                     try {
                         // Enqueue the whole batch as one background job.
                         const response = await fetch('api/execute_direct', {
                             method: 'POST',
                             headers: {'Content-Type': 'application/json'},
-                            body: JSON.stringify({ entities: allEntities })
+                            body: JSON.stringify({entities})
                         });
                         const job = await response.json();
                         if (!response.ok || !job.job_id) {
@@ -6137,6 +5347,7 @@
                             this.showMessage(`${successCount} entities renamed` + (z.synced ? `, ${z.synced} Z2M synced` : ''), 'success', true);
                         }
                     }
+                    this.discardEntityEdits();
                     await this.loadHierarchy();
                 },
 

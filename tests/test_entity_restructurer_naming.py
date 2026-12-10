@@ -3,31 +3,8 @@
 import pytest
 
 from entity_restructurer import EntityRestructurer
-from hierarchy_manager import HierarchyManager
 from naming_overrides import NamingOverrides
 from naming_templates import NamingTemplates
-
-
-def test_hierarchy_preserves_explicit_blank_entity_name() -> None:
-    """A blank HA override must not fall through to the native name or ID."""
-    hierarchy = HierarchyManager()
-    hierarchy.load_from_ha(
-        areas={"bar": {"name": "Bar"}},
-        devices={"audio": {"name": "Bar Audio", "area_id": "bar"}},
-        entities={
-            "media_player.bar_audio": {
-                "id": "registry-1",
-                "device_id": "audio",
-                "name": "",
-                "original_name": "Powernode Reproduktory Media",
-                "has_entity_name": True,
-            }
-        },
-    )
-
-    entity = hierarchy.entities["registry-1"]
-    assert entity.original_name == ""
-    assert entity.base_name == ""
 
 
 class FakeTypeMappings:
@@ -184,14 +161,13 @@ def test_home_assistant_special_entity_shapes(restructurer, entity_id, registry,
     assert restructurer.generate_new_entity_id(entity_id, state) == expected
 
 
-def test_original_name_is_not_replaced_by_existing_composed_name(restructurer):
+def test_composed_user_name_is_reduced_to_its_suffix(restructurer):
+    """A stored "Area Device Entity" name keeps only its entity part; a reset ignores it."""
     restructurer.naming_templates.apply_preset("home_assistant")
     restructurer.entities["sensor.existing_id"]["name"] = "Living room Controller Sensor"
 
-    assert restructurer.generate_new_entity_id("sensor.existing_id", {}) == (
-        "sensor.living_room_controller_temperature",
-        "Temperature",
-    )
+    assert restructurer.entity_suffix("sensor.existing_id", {}) == ("Sensor", False)
+    assert restructurer.entity_suffix("sensor.existing_id", {}, native=True) == ("Temperature", False)
 
 
 def test_native_entity_name_equal_to_device_name_is_empty_suffix(restructurer):
@@ -364,3 +340,11 @@ async def test_registry_loader_accepts_current_ha_identifier_fields(restructurer
     context = restructurer.build_naming_context("sensor.controller_temperature", {})
 
     assert (context["floor"], context["area"]) == ("Ground floor", "Living room")
+
+
+def test_explicit_blank_entity_name_is_kept(restructurer) -> None:
+    """A blank HA name must not fall through to the native name or the ID."""
+    restructurer.entities["sensor.existing_id"]["name"] = ""
+
+    assert restructurer.entity_suffix("sensor.existing_id", {}) == ("", False)
+    assert restructurer.entity_suffix("sensor.existing_id", {}, native=True) == ("Temperature", False)

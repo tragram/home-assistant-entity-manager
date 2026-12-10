@@ -9,8 +9,8 @@ from string import Formatter
 import threading
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
-from hierarchy_manager import normalize_name
 from atomic_json import write_json_atomic
+from name_slug import normalize_name
 
 logger = logging.getLogger(__name__)
 

@@ -1,15 +1,8 @@
 #!/usr/bin/env python3
-"""
-Home Assistant Entity Restructurer
+"""Registry snapshot and naming: entity and device names from naming templates.
 
-Creates completely new entity IDs based on the actual structure:
-- Area
-- Device
-- Entity (what it is)
-
-Integrates with:
-- HierarchyManager: For cascade updates when renaming areas/devices
-- TypeMappings: For multilingual entity type translations
+Names follow the hierarchy Area > Device > Entity. TypeMappings supplies
+translated entity types for entities that have no name of their own.
 """
 
 import copy
@@ -18,15 +11,9 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ha_client import HomeAssistantClient
-from hierarchy_manager import normalize_name
+from name_slug import normalize_name
 from naming_overrides import NamingOverrides
 from naming_templates import INTEGRATION_DEVICE_NAME, NamingTemplates
-
-# Import new modules - optional for backward compatibility
-try:
-    from hierarchy_manager import HierarchyManager
-except ImportError:
-    HierarchyManager = None
 
 try:
     from type_mappings import TypeMappings
@@ -83,12 +70,6 @@ class EntityRestructurer:
             self.type_mappings = TypeMappings()
         else:
             self.type_mappings = None
-
-        # Initialize hierarchy manager for cascade updates
-        if HierarchyManager:
-            self.hierarchy_manager = HierarchyManager(self.naming_overrides)
-        else:
-            self.hierarchy_manager = None
 
         # Built-in entity type mappings used when TypeMappings is unavailable.
         self.entity_types = {
@@ -205,7 +186,6 @@ class EntityRestructurer:
         - self.areas: Dict of area_id -> area data
         - self.devices: Dict of device_id -> device data
         - self.entities: Dict of entity_id -> entity data
-        - self.hierarchy_manager: If available, also populated for cascade updates
         """
         # If no WebSocket client was provided, use REST API fallback
         if not ws_client:
@@ -238,25 +218,6 @@ class EntityRestructurer:
         maintained_count = sum(1 for entity in self.entities.values() if "maintained" in entity.get("labels", []))
         if maintained_count:
             logger.info("Found %d entities with maintained label", maintained_count)
-
-        # Populate hierarchy manager for cascade updates
-        if self.hierarchy_manager:
-            self._populate_hierarchy_manager()
-
-    def _populate_hierarchy_manager(self) -> None:
-        """Populate the hierarchy manager with loaded data."""
-        if not self.hierarchy_manager:
-            return
-
-        try:
-            self.hierarchy_manager.load_from_ha(
-                areas=self.areas,
-                devices=self.devices,
-                entities=self.entities,
-            )
-            logger.info("Hierarchy manager populated")
-        except Exception as e:
-            logger.error(f"Error populating hierarchy manager: {e}")
 
     def get_entity_type(
         self,
@@ -318,14 +279,38 @@ class EntityRestructurer:
         entity_id: str,
         state_info: Dict[str, Any],
         device_id: Optional[str] = None,
-        source: Optional[List[str]] = None,
+        native: bool = False,
     ) -> Dict[str, str]:
         """Build the complete template context for an entity.
 
-        ``source``, if given, receives ``"name"`` when the entity suffix comes
-        from a real name, or ``"fallback"`` when it was derived from the object
-        ID or entity type of an entity nobody named.
+        ``entity`` is the entity's suffix as ``entity_suffix`` returns it.
         """
+        context = self._hierarchy_context(entity_id, state_info, device_id)
+        context["entity"] = self._entity_suffix(entity_id, state_info, context, native)[0]
+        return context
+
+    def entity_suffix(
+        self,
+        entity_id: str,
+        state_info: Dict[str, Any],
+        device_id: Optional[str] = None,
+        native: bool = False,
+    ) -> Tuple[str, bool]:
+        """Return an entity's name without area and device, and whether it is derived.
+
+        This is the part of a name that templates put after the hierarchy: the
+        user's name stored in HA (ignored with ``native``), otherwise the
+        integration's name. An entity nobody named gets a suffix derived from
+        its object ID or entity type instead; ``derived`` is then True, as such
+        a suffix only keeps the ID distinct and is no name to write.
+        """
+        context = self._hierarchy_context(entity_id, state_info, device_id)
+        return self._entity_suffix(entity_id, state_info, context, native)
+
+    def _hierarchy_context(
+        self, entity_id: str, state_info: Dict[str, Any], device_id: Optional[str] = None
+    ) -> Dict[str, str]:
+        """Return the template context of an entity, without its suffix."""
         domain, _, object_id = entity_id.partition(".")
         entity_reg = self.entities.get(entity_id, {})
         device_id = device_id or entity_reg.get("device_id") or ""
@@ -342,15 +327,12 @@ class EntityRestructurer:
             or entity_reg.get("original_device_class")
             or ""
         )
-        registry_id = entity_reg.get("id", "")
-        entity_override = self.naming_overrides.get_entity_override(registry_id) if registry_id else None
-
         integration = entity_reg.get("platform") or ""
         if not integration and self.type_mappings:
             integration = self.type_mappings.detect_integration(entity_id) or ""
 
         raw_device_name = device.get("name_by_user") or device.get("name") or device.get("model", "")
-        partial_context = {
+        context = {
             "floor": floor.get("name", ""),
             "floor_id": floor_id,
             "area": area.get("name", ""),
@@ -365,31 +347,8 @@ class EntityRestructurer:
             "model": device.get("model", ""),
             "integration": integration,
         }
-        device_name = self._base_device_name(raw_device_name, partial_context)
-        partial_context["device"] = device_name
-        partial_context["entity"] = self._base_entity_name(
-            entity_id,
-            entity_reg,
-            state_info,
-            entity_override,
-            device_class,
-            # The integration's own device name too: integrations without HA's
-            # entity-name model prefix their names with it ("Controller Power").
-            (
-                raw_device_name,
-                partial_context["floor"],
-                partial_context["area"],
-                device_name,
-                device.get("name") or "",
-            ),
-            # Registry IDs keep the slug of the name an area or floor was
-            # created with, which old entity IDs often still contain.
-            (area_id, floor_id),
-            needs_distinct_suffix=self._nameless_siblings(device_id, domain) > 1,
-            device_names=(raw_device_name, device_name, device.get("name") or "") if device else (),
-            source=source,
-        )
-        return {key: str(value or "") for key, value in partial_context.items()}
+        context["device"] = self._base_device_name(raw_device_name, context)
+        return {key: str(value or "") for key, value in context.items()}
 
     def _base_device_name(self, name: str, context: Dict[str, str]) -> str:
         """Remove hierarchy previously added by a known device template."""
@@ -481,74 +440,78 @@ class EntityRestructurer:
             self._nameless_cache = cache
         return cache[1].get((device_id, domain), 0)
 
-    def _base_entity_name(
+    def _entity_suffix(
+        self, entity_id: str, state: Dict[str, Any], context: Dict[str, str], native: bool
+    ) -> Tuple[str, bool]:
+        """Return ``entity_suffix`` for a prepared hierarchy context."""
+        registry = self.entities.get(entity_id, {})
+        device = self.devices.get(context["device_id"], {}) if context["device_id"] else {}
+        raw_device_name = device.get("name_by_user") or device.get("name") or device.get("model", "")
+        # Every spelling of the hierarchy a stored name may start with: the
+        # integration's own device name too, as integrations without HA's
+        # entity-name model prefix it ("Controller Power"), and the area and
+        # floor IDs, which keep the slug of the name they were created with.
+        hierarchy = (
+            raw_device_name,
+            context["floor"],
+            context["area"],
+            context["device"],
+            device.get("name") or "",
+            context["area_id"],
+            context["floor_id"],
+        )
+        native_name = registry.get("original_name")
+        user_name = None
+        if not native:
+            user_name = registry.get("name")
+            if user_name is None:
+                registry_id = registry.get("id")
+                override = self.naming_overrides.get_entity_override(registry_id) if registry_id else None
+                user_name = (override or {}).get("name") or None
+
+        if user_name is not None:
+            stripped = self.strip_entity_hierarchy(user_name, hierarchy)
+            # A user name that is all hierarchy ("Area Device") on an entity
+            # without a native name leaves the entity nameless.
+            if stripped or native_name:
+                return stripped, False
+        elif native_name:
+            # Some integrations repeat the device (or an old area) name as the
+            # native name of the main entity: that is an empty suffix.
+            return self.strip_entity_hierarchy(native_name, hierarchy), False
+        elif registry.get("name") is None:
+            # The friendly name shows a user's name while one is stored, so it
+            # only tells the entity's own name when there is none.
+            friendly_name = state.get("attributes", {}).get("friendly_name") or ""
+            friendly_name = self.strip_entity_hierarchy(friendly_name, hierarchy)
+            if friendly_name:
+                return friendly_name, False
+        return self._derived_suffix(entity_id, registry, context, hierarchy, device), True
+
+    def _derived_suffix(
         self,
         entity_id: str,
         registry: Dict[str, Any],
-        state: Dict[str, Any],
-        override: Optional[Dict[str, Any]],
-        device_class: str,
-        prefixes: Tuple[str, ...],
-        id_prefixes: Tuple[str, ...] = (),
-        needs_distinct_suffix: bool = False,
-        device_names: Tuple[str, ...] = (),
-        source: Optional[List[str]] = None,
+        context: Dict[str, str],
+        hierarchy: Tuple[str, ...],
+        device: Dict[str, Any],
     ) -> str:
-        """Return the entity-specific name supplied by Home Assistant.
+        """Return the suffix of an entity that has no name at all.
 
-        ``prefixes`` are hierarchy names (device, area) that may lead a name;
-        ``id_prefixes`` are registry IDs that only match in slug form.
-        ``device_names`` are the device's current names (empty without a
-        device). A nameless entity keeps the rest of its object ID as suffix
-        only when that ID starts with one of them, or when it shares device
-        and domain with other nameless entities (``needs_distinct_suffix``):
-        otherwise the rest may just be an outdated device or area name.
+        A device's entity keeps the rest of its object ID only when that ID
+        starts with the device name, or when it shares device and domain with
+        other nameless entities (relay channels): otherwise the rest may just be
+        an outdated device or area name. A single nameless entity is the
+        device's main entity, named like the device itself.
         """
-        slug_prefixes = tuple(
-            dict.fromkeys(normalize_name(prefix) for prefix in prefixes + id_prefixes if prefix and prefix.strip())
-        )
-        # Longest first, so "strop_l" is not cut as "strop" leaving "l".
-        slug_prefixes = tuple(sorted((prefix for prefix in slug_prefixes if prefix), key=len, reverse=True))
-        candidates = (
-            override.get("name") if override else None,
-            registry.get("original_name"),
-            registry.get("name"),
-            state.get("original_name"),
-            state.get("name"),
-        )
-        if source is not None:
-            source[:] = ["name"]
-        name = next((candidate for candidate in candidates if candidate), None)
-        native_named = any((candidates[1], candidates[3], candidates[4]))
-        if name is not None:
-            # Some integrations expose the device name again as the native
-            # name of their main entity. Treat it as an empty entity suffix;
-            # otherwise a reset repeatedly produces "Device Device" IDs and
-            # immediately proposes the same rename again after reloading.
-            # Area/floor IDs too: a name that is just an old area or device
-            # name in another spelling ("C - 1PP - Kardio" for c_1pp_kardio).
-            stripped = self.strip_entity_hierarchy(name, prefixes + id_prefixes)
-            if stripped or native_named:
-                return stripped
-            # Only a user name that is all hierarchy ("Area Device", written
-            # for an entity without a native name): the entity is still
-            # nameless, so its ID suffix comes from the fallback below.
-        else:
-            name = state.get("attributes", {}).get("friendly_name")
-            if name is not None:
-                name = self.strip_entity_hierarchy(name, prefixes + id_prefixes)
-                if name:
-                    return name
-
-        if source is not None:
-            source[:] = ["fallback"]
-
-        if device_names:
+        domain = context["domain"]
+        if device:
             if registry.get("has_entity_name"):
-                # The device's main entity: HA names it after the device.
                 return ""
-            device_slugs = {normalize_name(name) for name in device_names} - {""}
-            object_id = entity_id.partition(".")[2]
+            device_slugs = {normalize_name(name) for name in (hierarchy[0], hierarchy[3], hierarchy[4])} - {""}
+            # Longest first, so "strop_l" is not cut as "strop" leaving "l".
+            slug_prefixes = sorted({normalize_name(name) for name in hierarchy if name} - {""}, key=len, reverse=True)
+            object_id = context["entity_id"]
             follows_device = False
             changed = True
             while object_id and changed:
@@ -559,28 +522,13 @@ class EntityRestructurer:
                         follows_device = follows_device or prefix in device_slugs
                         changed = True
                         break
-            if object_id and (follows_device or needs_distinct_suffix):
-                # Integrations without native entity names may expose only
-                # the device name. Keep their existing object-ID suffix.
+            if object_id and (follows_device or self._nameless_siblings(context["device_id"], domain) > 1):
                 return object_id.replace("_", " ").title()
-            if not (device_class and entity_id.partition(".")[0] in ("sensor", "binary_sensor")):
+            if not (context["device_class"] and domain in ("sensor", "binary_sensor")):
                 return ""
-
-        # A device-scoped entity using HA's entity-name model with no native
-        # name is the device's main entity. Its empty suffix is intentional.
-        if registry.get("has_entity_name") and not registry.get("original_name"):
+        elif registry.get("has_entity_name") and not registry.get("original_name"):
             return ""
-
-        entity_type = self.get_entity_type(entity_id, device_class)
-        return entity_type.replace("_", " ").title()
-
-    def entity_name_is_fallback(
-        self, entity_id: str, state_info: Dict[str, Any], device_id: Optional[str] = None
-    ) -> bool:
-        """Return whether the entity suffix is derived rather than a real name."""
-        source: List[str] = []
-        self.build_naming_context(entity_id, state_info, device_id=device_id, source=source)
-        return source == ["fallback"]
+        return self.get_entity_type(entity_id, context["device_class"]).replace("_", " ").title()
 
     def generate_device_name(self, device_id: str, base_name: Optional[str] = None) -> str:
         """Generate a configured device name using its first entity for context.
@@ -591,6 +539,10 @@ class EntityRestructurer:
         if base_name is not None:
             context["device"] = base_name
         return self.naming_templates.render("device_name", context)
+
+    def device_base_name(self, device_id: str) -> str:
+        """Return the device's name without the hierarchy its template added."""
+        return self._device_naming_context(device_id)["device"]
 
     def generate_integration_device_name(self, device_id: str, ha_name: Optional[str] = None) -> str:
         """Return the name an integration that keeps its own names should use.
@@ -610,35 +562,13 @@ class EntityRestructurer:
         return self.naming_templates.render(INTEGRATION_DEVICE_NAME, context) or ha_name
 
     def _device_naming_context(self, device_id: str) -> Dict[str, str]:
-        """Return the naming context of a device, using its first entity if any."""
-        entity_id = next(
-            (entity_id for entity_id, entity in self.entities.items() if entity.get("device_id") == device_id),
-            "",
+        """Return the naming context of a device: its own area, no entity."""
+        context = self._hierarchy_context("", {}, device_id)
+        platform = next(
+            (entity.get("platform") for entity in self.entities.values() if entity.get("device_id") == device_id),
+            None,
         )
-        if entity_id:
-            context = self.build_naming_context(entity_id, self.entities.get(entity_id, {}))
-        else:
-            device = self.devices.get(device_id, {})
-            area_id = device.get("area_id") or ""
-            area = self.areas.get(area_id, {}) if area_id else {}
-            floor_id = area.get("floor_id") or ""
-            floor = self.floors.get(floor_id, {}) if floor_id else {}
-            raw_name = device.get("name_by_user") or device.get("name") or device.get("model", "")
-            context = {
-                "floor": floor.get("name", ""),
-                "floor_id": floor_id,
-                "area": area.get("name", ""),
-                "area_id": area_id,
-                "device": raw_name,
-                "device_id": device_id,
-                "entity": "",
-                "entity_id": "",
-                "domain": "",
-                "device_class": "",
-                "manufacturer": device.get("manufacturer", ""),
-                "model": device.get("model", ""),
-                "integration": "",
-            }
+        context["integration"] = platform or ""
         return context
 
     def generate_new_entity_id(
@@ -648,217 +578,14 @@ class EntityRestructurer:
         entity_name: Optional[str] = None,
         device_id: Optional[str] = None,
     ) -> Tuple[str, str]:
-        """Generate an entity ID and entity-registry name from active templates."""
-        domain = entity_id.split(".", 1)[0]
-        context = self.build_naming_context(entity_id, state_info, device_id=device_id)
-        if entity_name is not None:
-            context["entity"] = entity_name
-        object_id = self.naming_templates.render("entity_id", context, normalize=True)
-        entity_name = self.naming_templates.render("entity_name", context)
-        if not object_id:
-            object_id = entity_id.split(".", 1)[-1]
-        return f"{domain}.{object_id}", entity_name
+        """Return the entity ID and entity name the templates give an entity.
 
-    def calculate_new_entity_name(self, entity_id: str, force_recalculate: bool = False) -> Tuple[str, str]:
+        ``entity_name`` is the suffix to use; by default the entity's own.
         """
-        Berechne neuen Entity Namen basierend auf aktuellen Device/Area Daten
-
-        Returns:
-            Tuple[new_entity_id, new_friendly_name]
-        """
-        # Hole Entity aus Registry
-        entity = self.entities.get(entity_id, {})
-        if not entity:
-            return entity_id, entity_id  # Fallback wenn Entity nicht gefunden
-
-        # Calculate new name with current data
-        new_id, friendly_name = self.generate_new_entity_id(entity_id, entity)
-
-        return new_id, friendly_name
-
-    async def analyze_entities(
-        self,
-        states: List[Dict],
-        skip_reviewed: bool = False,
-        show_reviewed: bool = False,
-    ) -> Dict[str, Tuple[str, str]]:
-        """Analyze all entities and create mapping"""
-        # Structure should already be loaded - don't load again!
-
-        mapping = {}
-        skipped_count = 0
-
-        for state in states:
-            entity_id = state["entity_id"]
-
-            # Check if entity has already been processed
-            entity_reg = self.entities.get(entity_id, {})
-            has_maintained_label = "maintained" in entity_reg.get("labels", [])
-
-            # Filter basierend auf Optionen
-            if skip_reviewed and has_maintained_label:
-                skipped_count += 1
-                continue
-            elif show_reviewed and not has_maintained_label:
-                continue
-
-            new_entity_id, friendly_name = self.generate_new_entity_id(entity_id, state)
-
-            # ALWAYS include in mapping, even if nothing changes
-            # The maintained label decides whether it's skipped
-            mapping[entity_id] = (new_entity_id, friendly_name)
-            logger.info(f"Would process: {entity_id} -> {new_entity_id}")
-
-        if skipped_count > 0:
-            logger.info(f"Skipped {skipped_count} entities with maintained label")
-
-        return mapping
-
-    # === Cascade Update Methods ===
-
-    def update_area_name(self, area_id: str, new_name: str) -> Dict[str, Tuple[str, str]]:
-        """
-        Update area name and get all affected entity names.
-
-        Uses HierarchyManager for efficient cascade if available.
-
-        Args:
-            area_id: The area to update
-            new_name: The new display name
-
-        Returns:
-            Dict of affected entity_id -> (new_entity_id, friendly_name)
-        """
-        if self.hierarchy_manager:
-            # Use hierarchy manager for efficient cascade
-            affected = self.hierarchy_manager.update_area_name(area_id, new_name)
-            # Convert registry_id keys to entity_id keys
-            return {
-                self.hierarchy_manager.entities[rid].id: names
-                for rid, names in affected.items()
-                if rid in self.hierarchy_manager.entities
-            }
-
-        # No hierarchy manager - areas are renamed via HA API directly
-        return {}
-
-    def update_device_name(self, device_id: str, new_name: str) -> Dict[str, Tuple[str, str]]:
-        """
-        Update device name and get all affected entity names.
-
-        Uses HierarchyManager for efficient cascade if available.
-
-        Args:
-            device_id: The device to update
-            new_name: The new base name
-
-        Returns:
-            Dict of affected entity_id -> (new_entity_id, friendly_name)
-        """
-        if self.hierarchy_manager:
-            # Use hierarchy manager for efficient cascade
-            affected = self.hierarchy_manager.update_device_name(device_id, new_name)
-            # Convert registry_id keys to entity_id keys
-            return {
-                self.hierarchy_manager.entities[rid].id: names
-                for rid, names in affected.items()
-                if rid in self.hierarchy_manager.entities
-            }
-
-        # No hierarchy manager - devices are renamed via HA API directly
-        return {}
-
-    def update_entity_name(self, registry_id: str, new_name: str, learn_mapping: bool = False) -> Tuple[str, str]:
-        """
-        Update entity base name.
-
-        Args:
-            registry_id: The entity registry ID
-            new_name: The new base name
-            learn_mapping: If True, also learn this as a type mapping
-
-        Returns:
-            Tuple of (new_entity_id, friendly_name)
-        """
-        # If learning is enabled and we have type_mappings
-        if learn_mapping and self.type_mappings:
-            # Find the entity to get its device_class
-            entity = None
-            for eid, edata in self.entities.items():
-                if edata.get("id") == registry_id:
-                    entity = edata
-                    break
-
-            if entity:
-                device_class = entity.get("device_class") or entity.get("original_device_class")
-                if device_class:
-                    self.type_mappings.set_user_mapping(device_class, new_name)
-                    logger.info(f"Learned type mapping: {device_class} -> {new_name}")
-
-        if self.hierarchy_manager:
-            return self.hierarchy_manager.update_entity_name(registry_id, new_name)
-
-        # Fallback: Just save the override
-        self.naming_overrides.set_entity_override(registry_id, new_name)
-        return ("", "")
-
-    # === Type Mapping Methods ===
-
-    def set_language(self, language: str) -> None:
-        """Set the language for type translations."""
-        self.language = language
-        logger.info(f"Language set to: {language}")
-
-    def get_type_suggestion(self, entity_id: str, device_class: Optional[str] = None) -> str:
-        """
-        Get a translated type suggestion for an entity.
-
-        Checks user mappings first, then system defaults.
-
-        Args:
-            entity_id: The entity ID
-            device_class: Optional device class
-
-        Returns:
-            Translated type suggestion
-        """
-        return self.get_entity_type(entity_id, device_class, self.language)
-
-    def learn_type_mapping(self, type_key: str, translation: str) -> None:
-        """
-        Learn a user's preferred translation for a type key.
-
-        Args:
-            type_key: The type key (e.g., "battery")
-            translation: The user's preferred translation (e.g., "Batterieladung")
-        """
-        if self.type_mappings:
-            self.type_mappings.set_user_mapping(type_key, translation)
-
-    def get_all_type_mappings(self) -> List[Dict[str, Any]]:
-        """
-        Get all known type mappings with user overrides.
-
-        Returns:
-            List of type info dicts with key, system_default, user_mapping
-        """
-        if self.type_mappings:
-            return self.type_mappings.get_all_known_types(self.language)
-        return []
-
-    def get_hierarchy_info(self, entity_id: str) -> Dict[str, Any]:
-        """
-        Get hierarchy information for an entity.
-
-        Args:
-            entity_id: The entity ID
-
-        Returns:
-            Dict with area, device, entity info
-        """
-        if self.hierarchy_manager:
-            # Find registry_id from entity_id
-            entity = self.hierarchy_manager.get_entity_by_id(entity_id)
-            if entity:
-                return self.hierarchy_manager.get_hierarchy_for_entity(entity.registry_id)
-        return {}
+        domain, _, object_id = entity_id.partition(".")
+        context = self._hierarchy_context(entity_id, state_info, device_id)
+        if entity_name is None:
+            entity_name = self._entity_suffix(entity_id, state_info, context, native=False)[0]
+        context["entity"] = entity_name
+        new_object_id = self.naming_templates.render("entity_id", context, normalize=True) or object_id
+        return f"{domain}.{new_object_id}", self.naming_templates.render("entity_name", context)

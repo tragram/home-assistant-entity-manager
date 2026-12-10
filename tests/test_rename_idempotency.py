@@ -11,6 +11,7 @@ import pytest
 from entity_restructurer import EntityRestructurer
 from naming_overrides import NamingOverrides
 from naming_templates import NamingTemplates
+from rename_planner import plan_device
 import web_ui
 
 DEVICE = "device-1"
@@ -87,50 +88,26 @@ def states_for(r):
 
 
 def run(r, item, mappings=MAPPINGS):
-    """Apply one device rename like ``_rename_device`` does; return what it changed."""
-    states = states_for(r)
-    preview = web_ui._preview_device_rename(r, {"device_id": DEVICE, **item}, states, mappings)
-    preserved = web_ui._capture_device_entity_names(r, DEVICE, states)
-    users = web_ui._capture_device_user_names(r, DEVICE)
-    native = web_ui._capture_native_entity_names(r, DEVICE, states)
-    derived = web_ui._capture_derived_suffixes(r, DEVICE, states)
+    """Apply one device rename like ``_rename_device`` does; return what it changed.
+
+    The job writes the plan of ``plan_device``; HA then stores exactly that.
+    """
+    request = web_ui._device_request({"device_id": DEVICE, **item})
+    plan = plan_device(r, request, web_ui._states_by_id(states_for(r)), mappings)
 
     changed = []
-    device = r.devices[DEVICE]
-    if item.get("reset_device_name"):
-        if web_ui._device_has_visible_override(device):
-            r.devices = {**r.devices, DEVICE: {**device, "name_by_user": None}}
-            changed.append(("device", device.get("name_by_user"), None))
-    elif preview["device_changed"]:
-        r.devices = {**r.devices, DEVICE: {**device, "name_by_user": preview["new_name"]}}
-        changed.append(("device", device.get("name_by_user"), preview["new_name"]))
-
-    plan = web_ui._plan_device_entity_changes(
-        r,
-        DEVICE,
-        states,  # the worker keeps the states fetched before the device rename
-        preserved,
-        users,
-        item.get("reset_entity_ids") is True,
-        item.get("reset_entity_names") is True,
-        item.get("entity_suffixes") or {},
-        mappings,
-        native_entity_names=native,
-        derived_suffixes=derived,
-    )
+    if plan.device_changed:
+        device = r.devices[DEVICE]
+        r.devices = {**r.devices, DEVICE: {**device, "name_by_user": plan.name_by_user}}
+        changed.append(("device", device.get("name_by_user"), plan.name_by_user))
     entities = dict(r.entities)
-    for old_id, new_id, name in plan:
-        info = entities[old_id]
-        if new_id == old_id and web_ui._entity_registry_name_matches(info, name):
+    for entity in plan.entities:
+        if not entity.changed:
             continue
-        changed.append((old_id, new_id, info.get("name"), name))
-        del entities[old_id]
-        entities[new_id] = {**info, "entity_id": new_id, "name": name}
+        info = entities.pop(entity.old_id)
+        entities[entity.new_id] = {**info, "entity_id": entity.new_id, "name": entity.name}
+        changed.append((entity.old_id, entity.new_id, info.get("name"), entity.name))
     r.entities = entities
-
-    # The preview must have announced exactly what the worker did.
-    announced = {e["old_id"] for e in preview["entities"] if e["changed"]}
-    assert announced == {c[0] for c in changed if c[0] != "device"}
     return changed
 
 
@@ -141,9 +118,7 @@ ITEMS = [
     pytest.param({"base_name": "Boiler", "reset_entity_names": True}, id="rename+reset-names"),
     pytest.param({"reset_device_name": True}, id="reset-device"),
     pytest.param({"reset_device_name": True, "reset_entity_ids": True}, id="reset-device+ids"),
-    pytest.param(
-        {"reset_device_name": True, "reset_entity_ids": True, "reset_entity_names": True}, id="reset-all"
-    ),
+    pytest.param({"reset_device_name": True, "reset_entity_ids": True, "reset_entity_names": True}, id="reset-all"),
     pytest.param(
         {"base_name": "Boiler", "entity_suffixes": {"sensor.main_unit_temperature": "Water"}}, id="explicit-suffix"
     ),
@@ -212,8 +187,12 @@ def test_old_area_slug_in_entity_id_is_not_kept_as_suffix(tmp_path, original_nam
     )
     r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
     r.devices = {
-        DEVICE: {"id": DEVICE, "name": "Shelly Plus 1", "name_by_user": "C - 1PP - Kardio - Vypínač",
-                 "area_id": "c_1pp_kardio"}
+        DEVICE: {
+            "id": DEVICE,
+            "name": "Shelly Plus 1",
+            "name_by_user": "C - 1PP - Kardio - Vypínač",
+            "area_id": "c_1pp_kardio",
+        }
     }
     r.entities = {"switch.c_1pp_kardio": entity("switch.c_1pp_kardio", original_name, has_entity_name=False)}
 
@@ -231,8 +210,11 @@ def test_old_area_slug_in_entity_id_is_not_kept_as_suffix(tmp_path, original_nam
     "device_name, entity_id, broken_name",
     [
         ("Strop - L", "update.c_1pp_kardio_strop_l_strop_l_c_1pp_kardio_strop_l", "Strop L c_1pp_kardio Strop L"),
-        ("Strop - R", "update.c_1pp_kardio_strop_r_c_1pp_kardio_c_1pp_kardio_strop_r",
-         "C 1Pp Kardio C 1Pp Kardio Strop R"),
+        (
+            "Strop - R",
+            "update.c_1pp_kardio_strop_r_c_1pp_kardio_c_1pp_kardio_strop_r",
+            "C 1Pp Kardio C 1Pp Kardio Strop R",
+        ),
     ],
 )
 def test_reset_repairs_names_broken_by_earlier_renames(
@@ -257,8 +239,9 @@ def test_reset_repairs_names_broken_by_earlier_renames(
 
 
 @pytest.mark.parametrize("preset", ["home_assistant", "entity_manager"])
-@pytest.mark.parametrize("entity_id", ["binary_sensor.c_1pp_kardio_okno_leve_okno",
-                                       "binary_sensor.c_1pp_kardio_okno_leve_window"])
+@pytest.mark.parametrize(
+    "entity_id", ["binary_sensor.c_1pp_kardio_okno_leve_okno", "binary_sensor.c_1pp_kardio_okno_leve_window"]
+)
 @pytest.mark.parametrize(
     "item",
     [
@@ -270,9 +253,7 @@ def test_reset_repairs_names_broken_by_earlier_renames(
 def test_object_id_suffix_of_nameless_entity_is_not_written_as_name(tmp_path, preset, entity_id, item) -> None:
     """A suffix kept from the object ID only keeps the ID distinct; it is no name."""
     r = build(tmp_path, preset)
-    r.naming_templates.set_templates(
-        {**r.naming_templates.get_templates(), "entity_id": "{area_id} {device} {entity}"}
-    )
+    r.naming_templates.set_templates({**r.naming_templates.get_templates(), "entity_id": "{area_id} {device} {entity}"})
     r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
     r.devices = {DEVICE: {"id": DEVICE, "name": "HmIP-SWDO", "name_by_user": "Okno - levé", "area_id": "c_1pp_kardio"}}
     r.entities = {entity_id: entity(entity_id, None, has_entity_name=False, original_device_class="window")}

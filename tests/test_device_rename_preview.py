@@ -9,6 +9,7 @@ from entity_restructurer import EntityRestructurer
 from jobs import TERMINAL_STATES, JobStore, JobWorker, new_job
 from naming_overrides import NamingOverrides
 from naming_templates import NamingTemplates
+from rename_planner import suffix_mapping
 import web_ui
 
 
@@ -56,7 +57,7 @@ SENSOR = "sensor.living_room_controller_temperature"
 
 def preview(restructurer, mappings=None, **item):
     """Preview one rename of ``device-1``."""
-    return web_ui._preview_device_rename(restructurer, {"device_id": "device-1", **item}, [], mappings or {})
+    return web_ui._preview_device_rename(restructurer, {"device_id": "device-1", **item}, {}, mappings or {})
 
 
 def test_preview_plans_device_rename_without_touching_registry(restructurer) -> None:
@@ -69,11 +70,13 @@ def test_preview_plans_device_rename_without_touching_registry(restructurer) -> 
         {
             "old_id": SENSOR,
             "new_id": "sensor.living_room_thermostat_temperature",
+            "name": "Temperature",
+            "suffix": "Temperature",
             "old_name": "Temperature",
             "new_name": "Temperature",
-            "registry_id": "registry-1",
             "changed": True,
             "clears_override": False,
+            "conflict": False,
         }
     ]
     assert restructurer.devices["device-1"].get("name_by_user") is None
@@ -86,8 +89,8 @@ def test_preview_strips_hierarchy_from_legacy_override(restructurer) -> None:
     [entity] = preview(restructurer, base_name="Thermostat")["entities"]
 
     assert entity["new_id"] == "sensor.living_room_thermostat_temperature"
-    # The override itself is preserved, as the rename worker does.
-    assert entity["new_name"] == "Controller Temperature"
+    # The stored name is rebuilt from the template like every other name.
+    assert entity["new_name"] == "Temperature"
 
 
 def test_preview_applies_learned_suffix_mapping(restructurer) -> None:
@@ -165,23 +168,12 @@ def test_reset_keeps_main_entity_suffix_empty(restructurer, item, expected_id) -
     """The old device name in the friendly name must not become an entity suffix."""
     states = add_main_switch(restructurer)
 
-    result = web_ui._preview_device_rename(restructurer, {"device_id": "device-1", **item}, states, {})
+    result = web_ui._preview_device_rename(
+        restructurer, {"device_id": "device-1", **item}, web_ui._states_by_id(states), {}
+    )
 
     [switch] = [entity for entity in result["entities"] if entity["old_id"] == MAIN_SWITCH]
     assert switch["new_id"] == expected_id
-
-
-def test_worker_plan_uses_names_captured_before_device_rename(restructurer) -> None:
-    """The worker plans after reloading the renamed device but with older states."""
-    states = add_main_switch(restructurer)
-    native = web_ui._capture_native_entity_names(restructurer, "device-1", states)
-    renamed = restructurer.with_device_name("device-1", None)
-
-    changes = web_ui._plan_device_entity_changes(
-        renamed, "device-1", states, reset_entity_ids=True, native_entity_names=native
-    )
-
-    assert dict((old, new) for old, new, _name in changes)[MAIN_SWITCH] == "switch.living_room_controller"
 
 
 def test_reset_ignores_override_identical_to_integration_name(restructurer) -> None:
@@ -231,7 +223,7 @@ def test_user_suffix_mapping_matches_ui_lookup(base_name, domain, expected) -> N
     """Spelling variants, translated names and domain fallbacks resolve like the UI."""
     mappings = {"effect color": "Effektfarbe", "update": "Firmware"}
 
-    assert web_ui._user_suffix_mapping(mappings, base_name, domain) == expected
+    assert suffix_mapping(mappings, base_name, domain) == expected
 
 
 class ConfigStoreUpdater(DependencyUpdater):
@@ -297,7 +289,7 @@ def test_device_rename_stores_explicit_entity_suffixes(client) -> None:
 
     response = c.post(
         "/api/rename_device",
-        json={"device_id": "dev1", "new_name": "Lamp", "entity_suffixes": {"light.lamp": " Ceiling ", "light.x": ""}},
+        json={"device_id": "dev1", "base_name": "Lamp", "entity_suffixes": {"light.lamp": " Ceiling ", "light.x": ""}},
     )
 
     assert response.status_code == 202
@@ -310,7 +302,7 @@ def test_device_rename_stores_explicit_entity_suffixes(client) -> None:
 def test_device_rename_rejects_malformed_entity_suffixes(client) -> None:
     c, _ = client
 
-    response = c.post("/api/rename_device", json={"device_id": "dev1", "new_name": "Lamp", "entity_suffixes": []})
+    response = c.post("/api/rename_device", json={"device_id": "dev1", "base_name": "Lamp", "entity_suffixes": []})
 
     assert response.status_code == 400
 
@@ -319,10 +311,10 @@ def test_entity_rename_waits_for_queued_device_job(client, restructurer, monkeyp
     """A direct entity rename cannot race a device job that will rename it."""
     c, store = client
     monkeypatch.setitem(web_ui.renamer_state, "restructurer", restructurer)
-    job = new_job("rename_devices", {"devices": [{"device_id": "device-1", "new_name": "X"}]}, job_id="job-1")
+    job = new_job("rename_devices", {"devices": [{"device_id": "device-1", "base_name": "X"}]}, job_id="job-1")
     store.save(job)
 
-    response = c.post("/api/rename_entity", json={"old_entity_id": SENSOR, "new_friendly_name": None})
+    response = c.post("/api/rename_entity", json={"entity_id": SENSOR, "reset_name": True})
 
     assert response.status_code == 409
     assert response.get_json()["job_id"] == "job-1"

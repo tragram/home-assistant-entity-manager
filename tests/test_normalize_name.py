@@ -11,7 +11,7 @@ The expected values below were provided in issue #58 by reproducing HA's
 
 import pytest
 
-from hierarchy_manager import normalize_name
+from name_slug import normalize_name
 
 
 @pytest.mark.parametrize(

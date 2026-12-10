@@ -12,9 +12,9 @@ object IDs), renames it like the job does and checks three properties:
 import random
 
 import pytest
-
-from hierarchy_manager import normalize_name
 from test_rename_idempotency import DEVICE, build, entity, run
+
+from name_slug import normalize_name
 
 ID_TEMPLATES = [
     "{area} {device} {entity}",
@@ -22,8 +22,11 @@ ID_TEMPLATES = [
     "{floor} {area} {device} {entity}",
     "{device} {entity}",
 ]
-AREAS = [("c_1pp_kardio", "Kardio", "C - 1PP - Kardio"), ("living_room", "Living room", "Living room"),
-         ("obyvak", "Obývák", "Obývák")]
+AREAS = [
+    ("c_1pp_kardio", "Kardio", "C - 1PP - Kardio"),
+    ("living_room", "Living room", "Living room"),
+    ("obyvak", "Obývák", "Obývák"),
+]
 FLOORS = [None, ("c_1pp", "C - 1PP"), ("ground", "Ground floor")]
 BASES = ["Strop - L", "Vypínač", "Lamp", "Ceiling light 2"]
 INTEGRATION_NAMES = ["shelly1-ABC", "Controller", "C 1PP Kardio"]
@@ -77,8 +80,13 @@ def make_case(seed, tmp_path):
     add("sensor", "Power", original_name="Power", has_entity_name=True, _suffix="power")
     add("switch", "", original_name=None, has_entity_name=True)
     add("sensor", "Energy", original_name=f"{integration} Energy", has_entity_name=False, _suffix="energy")
-    add("update", "", original_name=rng.choice([None, ""]), has_entity_name=rng.random() < 0.5,
-        name=junk(rng, pieces, rng.randint(1, 3)))
+    add(
+        "update",
+        "",
+        original_name=rng.choice([None, ""]),
+        has_entity_name=rng.random() < 0.5,
+        name=junk(rng, pieces, rng.randint(1, 3)),
+    )
     add("light", "", original_name=None, has_entity_name=False)
     r.entities = {e["entity_id"]: e for e in entities}
     clean_base = base
