@@ -259,7 +259,19 @@ def test_fresh_rename_twice_changes_nothing(tmp_path, case: Case) -> None:
         ("Power", ("Kitchen", "Lamp"), "Power"),
         # A name that only shares a word with the area keeps it.
         ("Living light", ("Living room",), "Living light"),
+        # Brackets belong to the name, with or without a removed prefix.
+        ("(Group) INT0000006", ("Kitchen",), "(Group) INT0000006"),
+        ("Kitchen - (Group) Lamp", ("Kitchen",), "(Group) Lamp"),
     ],
 )
 def test_strip_entity_hierarchy(name, prefixes, expected) -> None:
     assert EntityRestructurer.strip_entity_hierarchy(name, prefixes) == expected
+
+
+def test_device_name_in_brackets_is_kept(tmp_path) -> None:
+    """A device named "(Group) INT0000006" keeps its opening bracket."""
+    case = Case("light.group", "Light", "living_room", "(Group) INT0000006", None, "", None)
+    restructurer = build(tmp_path, case)
+
+    assert restructurer.device_base_name("device") == "(Group) INT0000006"
+    assert fresh_plan(restructurer).new_id == "light.living_room_group_int0000006_light"

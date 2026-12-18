@@ -25,6 +25,11 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+# Separators a removed prefix leaves at the start of a name ("Kitchen - Lamp").
+# Brackets and other punctuation belong to the name: "(Group) INT0000006".
+_LEADING_SEPARATORS = re.compile(r"^[\s_\-–—|/·:,.]+")
+
+
 def _prefix_cover(steps: Callable[[int], Iterable[Tuple[int, bool]]]) -> Dict[int, bool]:
     """Return every position a chain of prefixes can reach from 0.
 
@@ -342,7 +347,7 @@ class EntityRestructurer:
         covers more of "C - 1NP - Obývák - Projektor" than floor "C - 1NP".
         A name that is all hierarchy leaves "", the device's main entity.
         """
-        name = re.sub(r"^[\W_]+", "", name.strip())
+        name = _LEADING_SEPARATORS.sub("", name.strip())
         words = name.split()
         tokens = [
             (index, token) for index, word in enumerate(words) for token in normalize_name(word).split("_") if token
@@ -370,7 +375,7 @@ class EntityRestructurer:
             # The cut is inside a glued word: keep the rest of that word's tokens.
             glued = [token for index, token in tokens[position:] if index == word_index]
             rest = " ".join([*glued, *words[word_index + 1 :]])
-        return re.sub(r"^[\W_]+", "", rest)  # separators such as "-" left by a prefix
+        return _LEADING_SEPARATORS.sub("", rest)  # separators such as "-" left by a prefix
 
     def generate_device_name(self, device_id: str, base_name: Optional[str] = None) -> str:
         """Generate a configured device name using its first entity for context.

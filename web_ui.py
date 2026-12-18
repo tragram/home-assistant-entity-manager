@@ -548,11 +548,23 @@ def _validate_entity_rename_batch(raw_entities: Any) -> tuple[list[dict[str, Any
 
 
 def _plan_entity_items(
-    restructurer: EntityRestructurer, items: list[dict[str, Any]], states_by_id: dict[str, dict[str, Any]]
+    restructurer: EntityRestructurer,
+    items: list[dict[str, Any]],
+    states_by_id: dict[str, dict[str, Any]],
+    flags: Optional[dict[str, bool]] = None,
 ) -> list[EntityPlan]:
-    """Plan validated ``{"entity_id", "suffix"?}`` items; unknown entities are left out."""
+    """Plan validated ``{"entity_id", "suffix"?}`` items; unknown entities are left out.
+
+    ``flags`` holds the reset options of a batch review (``reset_entity_ids``,
+    ``reset_entity_names``), applied to every item.
+    """
+    flags = flags or {}
     entity_ids = [item["entity_id"] for item in items if item["entity_id"] in restructurer.entities]
-    options = RenameOptions(suffixes={item["entity_id"]: item["suffix"] for item in items if "suffix" in item})
+    options = RenameOptions(
+        reset_entity_ids=flags.get("reset_entity_ids") is True,
+        reset_entity_names=flags.get("reset_entity_names") is True,
+        suffixes={item["entity_id"]: item["suffix"] for item in items if "suffix" in item},
+    )
     captured = capture_suffixes(restructurer, entity_ids, states_by_id)
     return plan_entities(restructurer, entity_ids, states_by_id, captured, options, _suffix_mappings())
 
@@ -1388,9 +1400,10 @@ def _unfinished_job_for_entity(entity_id: str) -> Optional[dict[str, Any]]:
     entity_info = restructurer.entities.get(entity_id, {}) if restructurer else {}
     own_device_id = entity_info.get("device_id")
     for job in jobs:
+        # Entities renamed on their own, alone or next to devices in a batch.
+        if any(item.get("entity_id") == entity_id for item in job.get("payload", {}).get("entities", [])):
+            return job
         if job.get("type") == "execute_direct":
-            if any(item.get("entity_id") == entity_id for item in job.get("payload", {}).get("entities", [])):
-                return job
             continue
         for device_id in _job_device_ids(job):
             if device_id == own_device_id:
@@ -1676,6 +1689,46 @@ def _validated_expected_plan(raw: Any) -> tuple[Optional[dict[str, Any]], Option
     return expected, None
 
 
+# Reset options a batch applies to its entities without a device.
+_ENTITY_BATCH_FLAGS = ("reset_entity_ids", "reset_entity_names")
+
+
+def _validated_rename_batch(data: Any, require_name: bool = True) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Validate a batch of device renames and renames of entities without a device.
+
+    Body: ``{"devices": [...], "entities": [{"entity_id", "suffix"?}],
+    "entity_options": {"reset_entity_ids"?, "reset_entity_names"?}}``; either
+    list may be empty, not both. Returns the payload a job stores.
+    """
+    if not isinstance(data, dict):
+        return None, "Invalid JSON input"
+    raw_devices = data.get("devices", [])
+    raw_entities = data.get("entities") or []
+    if not isinstance(raw_devices, list):
+        return None, "devices must be a list"
+    if not isinstance(raw_entities, list):
+        return None, "entities must be a list"
+    if not raw_devices and not raw_entities:
+        return None, "Select at least one device or entity"
+    devices: list[dict[str, Any]] = []
+    if raw_devices:
+        devices, error = _validated_device_renames({"devices": raw_devices}, require_name)
+        if error:
+            return None, error
+    payload: dict[str, Any] = {"devices": devices}
+    if raw_entities:
+        entities, error = _validate_entity_rename_batch(raw_entities)
+        if error:
+            return None, error
+        options = data.get("entity_options")
+        options = {} if options is None else options
+        if not isinstance(options, dict):
+            return None, "entity_options must be an object"
+        payload["entities"] = entities
+        payload["entity_options"] = {flag: True for flag in _ENTITY_BATCH_FLAGS if options.get(flag) is True}
+    return payload, None
+
+
 def _validated_device_renames(
     data: Any, require_name: bool = True
 ) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
@@ -1718,12 +1771,12 @@ def _device_request(item: dict[str, Any]) -> DeviceRequest:
 
 @app.route("/api/rename_devices", methods=["POST"])
 def rename_devices() -> Any:
-    """Enqueue several independent device renames as one background job."""
-    devices, error = _validated_device_renames(request.json)
+    """Enqueue device renames and renames of entities without a device as one job."""
+    payload, error = _validated_rename_batch(request.json)
     if error:
         return jsonify({"error": error}), 400
 
-    requested_ids = {item["device_id"] for item in devices}
+    requested_ids = {item["device_id"] for item in payload["devices"]}
     busy = _busy_device_job(requested_ids)
     if busy:
         return (
@@ -1737,7 +1790,13 @@ def rename_devices() -> Any:
             409,
         )
 
-    job = new_job("rename_devices", {"devices": devices}, job_id=uuid.uuid4().hex)
+    entity_ids = [item["entity_id"] for item in payload.get("entities", [])]
+    busy_entities = [entity_id for entity_id in entity_ids if _unfinished_job_for_entity(entity_id)]
+    if busy_entities:
+        error = "A rename involving selected entities is already in progress"
+        return jsonify({"error": error, "entity_ids": busy_entities}), 409
+
+    job = new_job("rename_devices", payload, job_id=uuid.uuid4().hex)
     renamer_state["job_store"].save(job)
     renamer_state["worker"].enqueue(job)
     return jsonify(job), 202
@@ -1750,14 +1809,14 @@ def preview_device_renames() -> Any:
     Items as for ``/api/rename_devices``; an empty or missing ``base_name``
     is allowed here so the UI can preview while the user types.
     """
-    items, error = _validated_device_renames(request.json, require_name=False)
+    payload, error = _validated_rename_batch(request.json, require_name=False)
     if error:
         return jsonify({"error": error}), 400
-    return _run_async(_preview_device_renames_async(items))
+    return _run_async(_preview_device_renames_async(payload))
 
 
-async def _preview_device_renames_async(items: list[dict[str, Any]]) -> Any:
-    """Plan every requested device rename from the loaded snapshot."""
+async def _preview_device_renames_async(payload: dict[str, Any]) -> Any:
+    """Plan every requested device and entity rename from the loaded snapshot."""
     try:
         await init_client()
         if not renamer_state["restructurer"].devices:
@@ -1766,13 +1825,14 @@ async def _preview_device_renames_async(items: list[dict[str, Any]]) -> Any:
         mappings = _suffix_mappings()
         z2m_names = await _z2m_names()
         states_by_id = renamer_state["states_by_id"]
-        return jsonify(
-            {
-                "devices": [
-                    _preview_device_rename(restructurer, item, states_by_id, mappings, z2m_names) for item in items
-                ]
-            }
+        devices = [
+            _preview_device_rename(restructurer, item, states_by_id, mappings, z2m_names)
+            for item in payload["devices"]
+        ]
+        entities = _plan_entity_items(
+            restructurer, payload.get("entities", []), states_by_id, payload.get("entity_options")
         )
+        return jsonify({"devices": devices, "entities": [plan.as_dict() for plan in entities]})
     except Exception as error:  # noqa: BLE001 - report the failure to the review dialog
         logger.exception("Device rename preview failed")
         return jsonify({"error": str(error)}), 500
@@ -1918,6 +1978,21 @@ async def _update_entity_references(
     if clear is not None:
         clear()
     return result
+
+
+class _WithoutProgress:
+    """A job context whose progress belongs to the caller: logs and records still go through."""
+
+    def __init__(self, ctx: Any) -> None:
+        """Wrap ``ctx``."""
+        self._ctx = ctx
+
+    def progress(self, *args: Any, **kwargs: Any) -> None:
+        """Ignore a progress update."""
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward everything else, such as ``log`` and ``record_rename``."""
+        return getattr(self._ctx, name)
 
 
 class _NullJobContext:
@@ -2245,7 +2320,9 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
     after all devices ran, instead of being scanned again for every device.
     """
     devices = job["payload"]["devices"]
-    total = len(devices)
+    entities = job["payload"].get("entities", [])
+    # One step per device, one for all entities without a device.
+    total = len(devices) + (1 if entities else 0)
     results = []
     completed = 0
     warnings = 0
@@ -2263,6 +2340,14 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
                 warnings += 1
             else:
                 completed += 1
+        if entities:
+            ctx.progress(len(devices), total + 1, current=f"Renaming {len(entities)} entities without a device")
+            if session is None:
+                session = await _open_rename_session()
+            elif not session.structure_fresh:
+                await session.load_structure()
+            entity_outcome = await _rename_batch_entities(entities, job["payload"].get("entity_options"), ctx, session)
+            rename_pairs += entity_outcome.pop("rename_pairs")
     finally:
         if session is not None:
             await session.close()
@@ -2284,22 +2369,57 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
         ctx.log("ACTION", detail)
     ctx.progress(total + 1, total + 1, current="Done")
 
-    message = f"{completed} devices renamed"
+    message = f"{completed} devices renamed" if devices else ""
     if warnings:
         message += f", {warnings} with warnings"
     if failed:
         message += f", {failed} failed"
+    if entities:
+        entity_message = f"{len(entity_outcome['renamed'])} entities without a device renamed"
+        if entity_outcome["failed"]:
+            entity_message += f", {len(entity_outcome['failed'])} failed"
+        message = f"{message}; {entity_message}" if message else entity_message
     message += _action_summary(references["action_required"])
     reference_warnings = len(references["action_required"])
+    entities_failed = len(entity_outcome["failed"]) if entities else 0
     return {
-        "success": failed == 0,
+        "success": failed == 0 and entities_failed == 0,
         "message": message,
         "completed": completed,
         "warnings": warnings,
         "failed": failed,
         "reference_warnings": reference_warnings,
         "devices": results,
+        **({"entities": entity_outcome} if entities else {}),
         **references,
+    }
+
+
+async def _rename_batch_entities(
+    items: list[dict[str, Any]], flags: Optional[dict[str, bool]], ctx: Any, session: _RenameSession
+) -> dict[str, Any]:
+    """Rename the entities without a device of a batch; return the outcome.
+
+    They are planned like in the review, with the batch's reset options.
+    ``rename_pairs`` holds the ID changes for the batch's reference update.
+    """
+    restructurer = renamer_state["restructurer"]
+    unknown = [
+        {"entity_id": item["entity_id"], "error": "Unknown entity"}
+        for item in items
+        if item["entity_id"] not in restructurer.entities
+    ]
+    plans = _plan_entity_items(restructurer, items, _states_by_id(session.states), flags)
+    applied = await _apply_entity_plans(EntityRegistry(session.ws), restructurer, plans, _WithoutProgress(ctx))
+    session.structure_fresh = False
+    for item in unknown:
+        ctx.log("ERROR", f"{item['entity_id']}: {item['error']}")
+    renamed = applied["renamed"]
+    return {
+        "renamed": [{"old_id": plan.old_id, "new_id": plan.new_id, "name": plan.new_name} for plan in renamed],
+        "skipped": [plan.old_id for plan in applied["skipped"]],
+        "failed": unknown + [{"entity_id": item["old_id"], "error": item["error"]} for item in applied["failed"]],
+        "rename_pairs": applied["rename_pairs"],
     }
 
 

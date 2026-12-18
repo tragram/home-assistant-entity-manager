@@ -586,3 +586,103 @@ def test_device_type_prefers_control_domain_over_diagnostics() -> None:
     assert web_ui._device_type_from_domains(["sensor", "binary_sensor", "light"]) == "light"
     assert web_ui._device_type_from_domains(["sensor", "binary_sensor"]) == "sensor"
     assert web_ui._device_type_from_domains([]) is None
+
+
+def test_batch_rename_enqueues_entities_without_device(client):
+    """Entities without a device ride along in the device batch, with the batch's reset options."""
+    c, store = client
+
+    response = c.post(
+        "/api/rename_devices",
+        json={
+            "devices": [{"device_id": "dev1", "base_name": "Hall Lamp"}],
+            "entities": [{"entity_id": "automation.lights"}, {"entity_id": "script.night", "suffix": " Night "}],
+            "entity_options": {"reset_entity_ids": True, "reset_entity_names": False},
+        },
+    )
+
+    assert response.status_code == 202
+    payload = store.load(response.get_json()["job_id"])["payload"]
+    assert payload["entities"] == [{"entity_id": "automation.lights"}, {"entity_id": "script.night", "suffix": "Night"}]
+    assert payload["entity_options"] == {"reset_entity_ids": True}
+
+
+def test_batch_rename_accepts_only_entities(client):
+    c, store = client
+
+    response = c.post("/api/rename_devices", json={"devices": [], "entities": [{"entity_id": "automation.lights"}]})
+
+    assert response.status_code == 202
+    assert store.load(response.get_json()["job_id"])["payload"]["devices"] == []
+
+
+@pytest.mark.parametrize(
+    "body,error",
+    [
+        ({"devices": [], "entities": []}, "Select at least one device or entity"),
+        ({"entities": [{"entity_id": "automation.lights"}, {"entity_id": "automation.lights"}]}, "more than once"),
+        ({"entities": [{"entity_id": "automation.lights"}], "entity_options": []}, "entity_options"),
+    ],
+)
+def test_batch_rename_rejects_invalid_entities(client, body, error):
+    c, _ = client
+
+    response = c.post("/api/rename_devices", json=body)
+
+    assert response.status_code == 400
+    assert error in response.get_json()["error"]
+
+
+def add_automation(restructurer, entity_id, original_name, **extra):
+    """An entity without a device, assigned to the hall like an automation."""
+    add_entity(restructurer, entity_id, original_name, device_id=None, area_id="hall", platform="automation", **extra)
+
+
+def test_batch_job_renames_devices_and_entities_without_device(registry, ha) -> None:
+    """One job renames the device and the automations; references are rewritten once for both."""
+    add_entity(registry, "light.old_lamp", None)
+    add_automation(registry, "automation.old_lights", "Lights")
+    add_automation(registry, "automation.hall_motion", "Motion")  # already right
+
+    job = {
+        "payload": {
+            "devices": [{"device_id": "dev1", "base_name": "New Lamp"}],
+            "entities": [{"entity_id": "automation.old_lights"}, {"entity_id": "automation.hall_motion"}],
+            "entity_options": {},
+        }
+    }
+    result = asyncio.run(web_ui.rename_devices_handler(job, FakeContext()))
+
+    assert ha["entity"] == [
+        ("light.old_lamp", "light.hall_new_lamp", None),
+        ("automation.old_lights", "automation.hall_lights", None),
+    ]
+    assert result["entities"]["renamed"] == [
+        {"old_id": "automation.old_lights", "new_id": "automation.hall_lights", "name": "Lights"}
+    ]
+    assert result["entities"]["skipped"] == ["automation.hall_motion"]
+    assert ha["dashboards"] == [
+        [("light.old_lamp", "light.hall_new_lamp"), ("automation.old_lights", "automation.hall_lights")]
+    ]
+    assert result["message"].startswith("1 devices renamed; 1 entities without a device renamed")
+
+
+def test_batch_preview_plans_entities_without_device(registry, ha) -> None:
+    add_automation(registry, "automation.old_lights", "Lights", name="Hall Lights")
+    web_ui.app.config["TESTING"] = True
+
+    response = web_ui.app.test_client().post(
+        "/api/rename_devices/preview",
+        json={
+            "entities": [{"entity_id": "automation.old_lights"}],
+            "entity_options": {"reset_entity_ids": True, "reset_entity_names": True},
+        },
+    )
+
+    assert response.status_code == 200
+    [entity] = response.get_json()["entities"]
+    assert (entity["old_id"], entity["new_id"], entity["new_name"]) == (
+        "automation.old_lights",
+        "automation.hall_lights",
+        "Lights",
+    )

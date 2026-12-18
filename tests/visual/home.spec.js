@@ -279,3 +279,99 @@ test("conflicts, orphans and kept Z2M names count apart; next pending walks devi
   // The selected Cellar stays visible, so the Done group is open.
   expect(result.rows).toEqual(["a", "b", "done:1:true", "c"]);
 });
+
+test("batch rename selects entities without a device next to devices", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const app = entityManager();
+    app.categoryMode = "area";
+    app.hierarchy = {
+      floors: [],
+      areas: [
+        { id: "kitchen", name: "Kitchen" },
+        { id: "office", name: "Office" },
+      ],
+      devices: [
+        { id: "lamp", area_id: "kitchen", name: "Kitchen Lamp", base_name: "Lamp", suggested_name: "Lamp" },
+        { id: "plug", area_id: "office", name: "Plug", base_name: "Plug", suggested_name: "Plug" },
+      ],
+      entities: [
+        // Device entities: the lamp needs a rename, the plug does not.
+        { id: "light.old_lamp", device_id: "lamp", area_id: "kitchen", needs_rename: true },
+        { id: "switch.office_plug", device_id: "plug", area_id: "office", needs_rename: false },
+        // Entities without a device.
+        { id: "automation.old_lights", area_id: "kitchen", original_name: "Lights", needs_rename: true },
+        { id: "script.old_night", area_id: "kitchen", original_name: "Night", needs_rename: true },
+        { id: "automation.office_desk", area_id: "office", original_name: "Desk", needs_rename: true },
+        { id: "automation.kitchen_ok", area_id: "kitchen", original_name: "Ok", needs_rename: false },
+        { id: "automation.no_area", original_name: "Nowhere", needs_rename: true },
+      ],
+    };
+    const selection = () => [[...app.batchRename.selected].sort(), [...app.batchRename.selectedEntities].sort()];
+
+    // In the open area only, devices and entities without a device.
+    app.selectedArea = "kitchen";
+    app.selectNeedingRenameBatchDevices();
+    const area = selection();
+
+    // The whole home, by scope; each replaces the selection.
+    const home = {};
+    for (const scope of ["all", "devices", "entities", "automations"]) {
+      app.selectHomeNeedingRename(scope);
+      home[scope] = selection();
+    }
+
+    // A group checkbox selects every entity of that group in the area.
+    app.batchRename.selected = [];
+    app.batchRename.selectedEntities = [];
+    app.toggleBatchGroup("__automations__");
+    const group = selection();
+
+    // The review previews devices and entities in one request.
+    let request;
+    window.fetch = async (url, options) => {
+      request = JSON.parse(options.body);
+      return {
+        ok: true,
+        json: async () => ({
+          devices: [],
+          entities: [
+            { old_id: "automation.old_lights", new_id: "automation.kitchen_lights", old_name: "Lights", new_name: "Lights", changed: true },
+            { old_id: "automation.kitchen_ok", new_id: "automation.kitchen_ok", old_name: "Ok", new_name: "Ok", changed: false },
+          ],
+        }),
+      };
+    };
+    app.batchRename.resetEntityIds = true;
+    await app.openBatchRenameReview();
+    return {
+      area,
+      home,
+      group,
+      request,
+      rows: app.batchRename.entityRows.map((row) => [row.entity_id, row.has_changes, row.id_diff.new]),
+      ready: app.batchRenameReadyCount,
+      label: app.batchRenameSubmitLabel,
+    };
+  });
+
+  expect(result.area).toEqual([["lamp"], ["automation.old_lights", "script.old_night"]]);
+  expect(result.home.all).toEqual([["lamp"], ["automation.office_desk", "automation.old_lights", "script.old_night"]]);
+  expect(result.home.devices).toEqual([["lamp"], []]);
+  expect(result.home.entities).toEqual([[], ["automation.office_desk", "automation.old_lights", "script.old_night"]]);
+  expect(result.home.automations).toEqual([[], ["automation.office_desk", "automation.old_lights"]]);
+  expect(result.group).toEqual([[], ["automation.kitchen_ok", "automation.old_lights"]]);
+  expect(result.request).toEqual({
+    devices: [],
+    entities: [{ entity_id: "automation.old_lights" }, { entity_id: "automation.kitchen_ok" }],
+    entity_options: { reset_entity_ids: true, reset_entity_names: false },
+  });
+  expect(result.rows).toEqual([
+    ["automation.old_lights", true, "kitchen"],
+    ["automation.kitchen_ok", false, ""],
+  ]);
+  expect(result.ready).toBe(1);
+  // Translations are not loaded here: only entities are counted, no devices.
+  expect(result.label).toBe("batch_rename.rename 1 units.entities");
+});
