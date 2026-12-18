@@ -212,6 +212,61 @@ def test_legacy_main_entity_full_name_is_reduced_to_empty_suffix(restructurer):
     )
 
 
+@pytest.mark.parametrize(
+    "registry_name, original_name, friendly_name",
+    [
+        ("Controller light", None, None),
+        (None, "Controller_light", None),
+        (None, None, "living_room_controller_light"),
+    ],
+)
+def test_device_name_plus_domain_is_main_entity(restructurer, registry_name, original_name, friendly_name):
+    """``<device> light`` on the device's only light leaves no lowercase ``light`` suffix."""
+    restructurer.naming_templates.apply_preset("home_assistant")
+    restructurer.entities = {
+        "light.controller_light": {
+            "id": "registry-main-light",
+            "entity_id": "light.controller_light",
+            "device_id": "device-1",
+            "original_name": original_name,
+            "name": registry_name,
+            "has_entity_name": True,
+        },
+        "sensor.controller_power": {
+            "id": "registry-power",
+            "entity_id": "sensor.controller_power",
+            "device_id": "device-1",
+            "original_name": "Power",
+            "has_entity_name": True,
+        },
+    }
+    state = {"attributes": {"friendly_name": friendly_name}} if friendly_name else {}
+
+    assert restructurer.generate_new_entity_id("light.controller_light", state) == (
+        "light.living_room_controller",
+        "",
+    )
+
+
+def test_domain_name_is_kept_among_several_entities_of_the_domain(restructurer):
+    restructurer.naming_templates.apply_preset("home_assistant")
+    restructurer.entities = {
+        f"light.controller_{suffix}": {
+            "id": f"registry-{suffix}",
+            "entity_id": f"light.controller_{suffix}",
+            "device_id": "device-1",
+            "original_name": name,
+            "has_entity_name": True,
+        }
+        for suffix, name in (("light", "Light"), ("night", "Night light"))
+    }
+
+    assert restructurer.generate_new_entity_id("light.controller_light", {}) == (
+        "light.living_room_controller_light",
+        "Light",
+    )
+
+
 def test_composed_state_name_is_reduced_to_entity_name(restructurer):
     restructurer.naming_templates.apply_preset("home_assistant")
     restructurer.entities["sensor.existing_id"].update({"original_name": None, "name": None})

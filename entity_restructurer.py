@@ -426,19 +426,54 @@ class EntityRestructurer:
         Several of them (relay channels of an integration without entity
         names) need distinct ID suffixes; a single one is the main entity.
         """
+        return self._domain_counts(device_id, domain)[1]
+
+    def _domain_counts(self, device_id: str, domain: str) -> Tuple[int, int]:
+        """Return how many of a device's entities are in a domain, and how many of those are nameless."""
         if not device_id:
-            return 0
+            return 0, 0
         entities = self._structure["entities"]
-        cache = getattr(self, "_nameless_cache", None)
+        cache = getattr(self, "_domain_count_cache", None)
         if cache is None or cache[0] is not entities:
-            counts: Dict[Tuple[str, str], int] = {}
+            counts: Dict[Tuple[str, str], List[int]] = {}
             for entity_id, entity in entities.items():
-                if entity.get("device_id") and not entity.get("original_name") and not entity.get("name"):
-                    key = (entity["device_id"], entity_id.partition(".")[0])
-                    counts[key] = counts.get(key, 0) + 1
+                if not entity.get("device_id"):
+                    continue
+                count = counts.setdefault((entity["device_id"], entity_id.partition(".")[0]), [0, 0])
+                count[0] += 1
+                if not entity.get("original_name") and not entity.get("name"):
+                    count[1] += 1
             cache = (entities, counts)
-            self._nameless_cache = cache
-        return cache[1].get((device_id, domain), 0)
+            self._domain_count_cache = cache
+        total, nameless = cache[1].get((device_id, domain), (0, 0))
+        return total, nameless
+
+    def _is_bare_domain_name(self, suffix: str, entity_id: str, context: Dict[str, str]) -> bool:
+        """Tell whether a suffix only names the domain of a device's sole entity in it.
+
+        Names such as ``Strop L light`` (older Zigbee2MQTT discovery, or a
+        full name stored by an earlier rename) leave ``light`` once the device
+        is stripped: on the device's only light that is its main entity, which
+        has no name of its own. Several entities of the domain keep it, as it
+        may tell channels apart. Sensors keep it, like the type name they are
+        given when they have no name at all.
+        """
+        domain = context["domain"]
+        if not suffix or not context["device_id"] or domain in ("sensor", "binary_sensor"):
+            return False
+        names = {domain, domain.replace("_", " ")}
+        if self.type_mappings:
+            names.add(
+                self.type_mappings.get_translation(
+                    type_key=domain,
+                    language=self.language,
+                    integration=self.type_mappings.detect_integration(entity_id),
+                    domain=domain,
+                )
+            )
+        if suffix.replace("_", " ").strip().casefold() not in {name.casefold() for name in names if name}:
+            return False
+        return self._domain_counts(context["device_id"], domain)[0] == 1
 
     def _entity_suffix(
         self, entity_id: str, state: Dict[str, Any], context: Dict[str, str], native: bool
@@ -471,19 +506,27 @@ class EntityRestructurer:
 
         if user_name is not None:
             stripped = self.strip_entity_hierarchy(user_name, hierarchy)
-            # A user name that is all hierarchy ("Area Device") on an entity
-            # without a native name leaves the entity nameless.
+            # A user name that is all hierarchy ("Area Device"), or the device
+            # name plus the domain ("Strop L light"), names the main entity.
+            if self._is_bare_domain_name(stripped, entity_id, context):
+                return "", False
+            # All hierarchy on an entity without a native name leaves it nameless.
             if stripped or native_name:
                 return stripped, False
         elif native_name:
             # Some integrations repeat the device (or an old area) name as the
             # native name of the main entity: that is an empty suffix.
-            return self.strip_entity_hierarchy(native_name, hierarchy), False
+            stripped = self.strip_entity_hierarchy(native_name, hierarchy)
+            if self._is_bare_domain_name(stripped, entity_id, context):
+                return "", False
+            return stripped, False
         elif registry.get("name") is None:
             # The friendly name shows a user's name while one is stored, so it
             # only tells the entity's own name when there is none.
             friendly_name = state.get("attributes", {}).get("friendly_name") or ""
             friendly_name = self.strip_entity_hierarchy(friendly_name, hierarchy)
+            if self._is_bare_domain_name(friendly_name, entity_id, context):
+                return "", False
             if friendly_name:
                 return friendly_name, False
         return self._derived_suffix(entity_id, registry, context, hierarchy, device), True
