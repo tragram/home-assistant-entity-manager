@@ -102,7 +102,8 @@
     "current_values_guide": "Gray = current name and ID",
     "proposed_values_guide": "Green = result after applying",
     "current_values": "Current",
-    "after_applying": "After applying"
+    "after_applying": "After applying",
+    "uses_device_name": "(device name)"
   },
   "virtual_devices": {
     "automations": "Automations",
@@ -198,8 +199,8 @@
     "select_category": "Select a category",
     "disabled_badge": "disabled",
     "filter_placeholder": "Filter devices...",
-    "reset_entity_ids": "Reset all entity IDs and names",
-    "reset_entity_ids_hint": "Recreate every entity ID and display name from the current naming templates."
+    "reset_entity_ids": "Entity IDs and names: rebuild from the integration's names",
+    "reset_entity_ids_hint": "Replaces entity names you set. Your learned name translations still apply."
   },
   "batch_rename": {
     "select_devices": "Select devices",
@@ -222,10 +223,26 @@
     "status_completed": "Completed",
     "status_warning": "Warning",
     "status_failed": "Failed",
-    "reset_device_names": "Reset device names to integration names",
-    "reset_device_names_hint": "Remove custom device names stored in Home Assistant. Entity IDs follow the integration name.",
-    "reset_entity_names": "Reset entity names to integration names",
-    "reset_entity_names_hint": "Remove custom entity names stored in Home Assistant. Entity IDs follow the integration name."
+    "reset_device_names": "Device names: use the integration's name",
+    "reset_device_names_hint": "Removes the device names you set in Home Assistant. The base names below are not used.",
+    "reset_entity_names": "Entity names: use the integration's names",
+    "reset_entity_names_hint": "Removes the entity names you set and ignores learned name translations. Entity IDs are rebuilt too.",
+    "select_needing_rename": "Select all needing rename",
+    "select_needing_rename_hint": "Select every device in the home that needs a rename, in any category",
+    "none_need_rename": "No devices need a rename",
+    "discard_confirm": "Discard the device names you typed? ({count} changed)",
+    "fresh_start": "Start fresh, as if the devices were just added",
+    "fresh_start_hint": "Removes the device and entity names you set, and rebuilds every entity ID from the integration's names and your naming templates.",
+    "choose_resets": "Choose what to reset",
+    "base_name_reset_hint": "Uses the integration's device name while device names are reset.",
+    "unchanged_hidden": "Hidden, no changes: {count}",
+    "unchanged_shown": "Without changes: {count}",
+    "show_unchanged": "Show them",
+    "hide_unchanged": "Hide them",
+    "skip": "Skip",
+    "skip_hint": "Leave this device out of the rename",
+    "conflicts_block": "With conflicts: {count}. Fix or skip them to continue.",
+    "skip_conflicting": "Skip them"
   },
   "units": {
     "entities": "Entities",
@@ -417,6 +434,7 @@
     "action_kind_scene": "Scene",
     "action_kind_group": "Group",
     "action_kind_dashboard": "Dashboard",
-    "action_kind_error": "Not checked"
+    "action_kind_error": "Not checked",
+    "run_in_background": "Run in background"
   }
 }

@@ -1173,6 +1173,13 @@
             border: none;
         }
 
+        /* A disabled button must look disabled, and not react to hover. */
+        .btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            pointer-events: none;
+        }
+
         .btn-primary {
             background: #3b82f6;
             color: white;
@@ -1679,6 +1686,10 @@
                         </button>
                         <button x-show="categoryMode === 'area' && selectedAreaData?.floor_id" @click.stop="selectFloorBatchDevices()" class="btn btn-ghost btn-sm">
                             <span x-text="t('batch_rename.select_floor')">Select floor</span>
+                        </button>
+                        <button @click.stop="selectNeedingRenameBatchDevices()" class="btn btn-ghost btn-sm"
+                                :title="t('batch_rename.select_needing_rename_hint')">
+                            <span x-text="t('batch_rename.select_needing_rename')">Select all needing rename</span>
                         </button>
                         <button @click.stop="batchRename.selected = []" class="btn btn-ghost btn-sm"
                                 :disabled="batchRename.selected.length === 0">
@@ -2273,10 +2284,14 @@
         </div>
 
         <!-- Multi-device rename review -->
+        <!-- Closes only when a click both starts and ends on the backdrop, so
+             selecting text and releasing outside the dialog keeps it open. -->
         <div x-cloak
              x-show="batchRename.showReview"
+             x-data="{ pressedOutside: false }"
              class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-             @click.self="closeBatchRenameReview()">
+             @mousedown="pressedOutside = $event.target === $el"
+             @click.self="if (pressedOutside) closeBatchRenameReview(); pressedOutside = false">
             <!-- Fixed status: never participates in the review modal's layout. -->
             <div x-show="batchRename.previewing"
                  x-cloak
@@ -2285,58 +2300,95 @@
                 <span x-text="t('batch_rename.building_preview')">Building preview…</span>
             </div>
             <div class="bg-white rounded-xl shadow-xl max-w-4xl w-full max-h-[90vh] flex flex-col">
-                <div class="p-5 border-b flex items-center justify-between gap-3">
-                    <div>
-                        <h3 class="text-lg font-semibold" x-text="t('batch_rename.review_title')">Review device renames</h3>
-                        <p class="text-sm text-gray-500">
-                            <span x-text="batchRename.rows.length"></span>
-                            <span x-text="t('batch_rename.devices_selected')">devices selected</span>
-                        </p>
-                        <label class="flex items-start gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
-                            <input type="checkbox"
-                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
-                                   x-model="batchRename.resetEntityIds"
-                                   @change="refreshBatchRenamePreviews()"
-                                   :disabled="batchRename.previewing || batchRename.submitting">
-                            <span>
-                                <span class="font-medium block" x-text="t('device.reset_entity_ids')">Reset all entity IDs and names</span>
-                                <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')">Recreate every entity ID and display name from the current naming templates.</span>
-                            </span>
-                        </label>
-                        <label class="flex items-start gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
+                <div class="p-5 border-b">
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <h3 class="text-lg font-semibold" x-text="t('batch_rename.review_title')">Review device renames</h3>
+                            <p class="text-sm text-gray-500">
+                                <span x-text="batchRename.rows.length"></span>
+                                <span x-text="t('batch_rename.devices_selected')">devices selected</span>
+                            </p>
+                        </div>
+                        <button @click="closeBatchRenameReview()" class="btn btn-ghost btn-sm">
+                            <i class="ri-close-line"></i>
+                        </button>
+                    </div>
+
+                    <!-- One box for the common case: a clean state, as if the devices were just added. -->
+                    <label class="flex items-start gap-2 mt-3 text-xs text-gray-600 cursor-pointer">
+                        <input type="checkbox"
+                               class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                               :checked="batchFreshStart"
+                               x-effect="$el.indeterminate = batchFreshStartPartial"
+                               @change="setBatchFreshStart($event.target.checked)"
+                               :disabled="batchRename.submitting">
+                        <span>
+                            <span class="font-medium block" x-text="t('batch_rename.fresh_start')">Start fresh, as if the devices were just added</span>
+                            <span class="text-gray-500" x-text="t('batch_rename.fresh_start_hint')"></span>
+                        </span>
+                    </label>
+                    <button @click="batchRename.showResetOptions = !batchRename.showResetOptions"
+                            class="mt-1 ml-6 text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1">
+                        <i :class="batchRename.showResetOptions ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'"></i>
+                        <span x-text="t('batch_rename.choose_resets')">Choose what to reset</span>
+                    </button>
+                    <div x-show="batchRename.showResetOptions" class="ml-6 mt-1 pl-3 border-l space-y-2">
+                        <label class="flex items-start gap-2 text-xs text-gray-600 cursor-pointer">
                             <input type="checkbox"
                                    class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
                                    x-model="batchRename.resetDeviceNames"
                                    @change="refreshBatchRenamePreviews()"
-                                   :disabled="batchRename.previewing || batchRename.submitting">
+                                   :disabled="batchRename.submitting">
                             <span>
-                                <span class="font-medium block" x-text="t('batch_rename.reset_device_names')">Reset device names to integration names</span>
-                                <span class="text-gray-500" x-text="t('batch_rename.reset_device_names_hint')">Remove custom device names stored in Home Assistant. Entity IDs follow the integration name.</span>
+                                <span class="font-medium block" x-text="t('batch_rename.reset_device_names')"></span>
+                                <span class="text-gray-500" x-text="t('batch_rename.reset_device_names_hint')"></span>
                             </span>
                         </label>
-                        <label class="flex items-start gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
+                        <label class="flex items-start gap-2 text-xs text-gray-600 cursor-pointer">
                             <input type="checkbox"
                                    class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
                                    x-model="batchRename.resetEntityNames"
                                    @change="refreshBatchRenamePreviews()"
-                                   :disabled="batchRename.previewing || batchRename.submitting">
+                                   :disabled="batchRename.submitting">
                             <span>
-                                <span class="font-medium block" x-text="t('batch_rename.reset_entity_names')">Reset entity names to integration names</span>
-                                <span class="text-gray-500" x-text="t('batch_rename.reset_entity_names_hint')">Remove custom entity names stored in Home Assistant. Entity IDs follow the integration name.</span>
+                                <span class="font-medium block" x-text="t('batch_rename.reset_entity_names')"></span>
+                                <span class="text-gray-500" x-text="t('batch_rename.reset_entity_names_hint')"></span>
+                            </span>
+                        </label>
+                        <!-- Removing entity names rebuilds the IDs too, so it implies this box. -->
+                        <label class="flex items-start gap-2 text-xs text-gray-600"
+                               :class="batchRename.resetEntityNames ? 'opacity-60' : 'cursor-pointer'">
+                            <input type="checkbox"
+                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                   :checked="batchRename.resetEntityIds || batchRename.resetEntityNames"
+                                   @change="batchRename.resetEntityIds = $event.target.checked; refreshBatchRenamePreviews()"
+                                   :disabled="batchRename.submitting || batchRename.resetEntityNames">
+                            <span>
+                                <span class="font-medium block" x-text="t('device.reset_entity_ids')"></span>
+                                <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')"></span>
                             </span>
                         </label>
                     </div>
-                    <button @click="closeBatchRenameReview()" class="btn btn-ghost btn-sm">
-                        <i class="ri-close-line"></i>
-                    </button>
                 </div>
 
                 <div class="relative overflow-y-auto p-5 space-y-3">
                     <div x-show="batchRename.error" class="p-3 rounded bg-red-50 text-red-700 text-sm"
                          x-text="batchRename.error"></div>
 
+                    <div x-show="batchHiddenRowCount > 0 || (!batchRename.hideUnchanged && batchUnchangedRowCount > 0)"
+                         class="text-xs text-gray-500 flex items-center gap-2">
+                        <i class="ri-check-line text-green-600"></i>
+                        <span x-text="batchRename.hideUnchanged
+                            ? t('batch_rename.unchanged_hidden', {count: batchHiddenRowCount})
+                            : t('batch_rename.unchanged_shown', {count: batchUnchangedRowCount})"></span>
+                        <button @click="batchRename.hideUnchanged = !batchRename.hideUnchanged"
+                                class="text-blue-600 hover:underline"
+                                x-text="batchRename.hideUnchanged ? t('batch_rename.show_unchanged') : t('batch_rename.hide_unchanged')"></button>
+                    </div>
+
                     <template x-for="row in batchRename.rows" :key="row.device_id">
-                        <div class="border rounded-lg overflow-hidden"
+                        <div x-show="!isBatchRowHidden(row)"
+                             class="border rounded-lg overflow-hidden"
                              :class="row.conflicts?.length ? 'border-red-300' : (row.has_changes ? 'border-gray-200' : 'border-green-200')">
                             <div class="p-4 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-3 items-end">
                                 <div class="min-w-0">
@@ -2346,12 +2398,16 @@
                                 </div>
                                 <div>
                                     <label class="text-xs text-gray-500 block mb-1" x-text="t('device.base_name_label')"></label>
+                                    <!-- Stays enabled while previews load, so typing never loses focus. -->
                                     <input type="text"
-                                           class="edit-input w-full"
+                                           class="edit-input w-full disabled:bg-gray-100 disabled:text-gray-400"
                                            x-model="row.base_name"
-                                           @input="rememberBatchRenameDraft(row.device_id, $event.target.value)"
-                                           @change="refreshBatchRenamePreviews()"
-                                           :disabled="batchRename.previewing || batchRename.submitting || batchRename.resetDeviceNames">
+                                           @input="row.touched = true; batchRename.pendingEdit = true; rememberBatchRenameDraft(row.device_id, $event.target.value)"
+                                           @input.debounce.400ms="refreshBatchRenamePreviews()"
+                                           :disabled="batchRename.submitting || batchRename.resetDeviceNames"
+                                           :title="batchRename.resetDeviceNames ? t('batch_rename.base_name_reset_hint') : ''">
+                                    <div x-show="batchRename.resetDeviceNames" class="text-xs text-gray-500 mt-1"
+                                         x-text="t('batch_rename.base_name_reset_hint')"></div>
                                     <div class="text-xs text-blue-700 mt-1 truncate">
                                         <span class="font-medium" x-text="t('device.new_name')">New name</span>:
                                         <span x-text="row.new_name"></span>
@@ -2365,12 +2421,21 @@
                                         <span x-show="!row.z2m?.changed" x-text="row.z2m?.current_name"></span>
                                     </div>
                                 </div>
-                                <button @click="row.preview_open = !row.preview_open"
-                                        class="btn btn-ghost btn-sm"
-                                        :disabled="!row.entity_changes?.length">
-                                    <span x-text="`${row.entity_changes?.length || 0} ${t('units.entities').toLowerCase()}`"></span>
-                                    <i :class="row.preview_open ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'"></i>
-                                </button>
+                                <div class="flex items-center gap-1">
+                                    <button @click="row.preview_open = !row.preview_open"
+                                            class="btn btn-ghost btn-sm"
+                                            :disabled="!row.entity_changes?.length">
+                                        <span x-text="`${row.entity_changes?.length || 0} ${t('units.entities').toLowerCase()}`"></span>
+                                        <i :class="row.preview_open ? 'ri-arrow-up-s-line' : 'ri-arrow-down-s-line'"></i>
+                                    </button>
+                                    <button @click="skipBatchRows([row.device_id])"
+                                            class="btn btn-ghost btn-sm text-gray-500"
+                                            :disabled="batchRename.submitting"
+                                            :title="t('batch_rename.skip_hint')">
+                                        <i class="ri-close-circle-line mr-1"></i>
+                                        <span x-text="t('batch_rename.skip')">Skip</span>
+                                    </button>
+                                </div>
                             </div>
 
                             <div x-show="row.conflicts?.length" class="px-4 pb-3 text-xs text-red-600">
@@ -2382,21 +2447,29 @@
                                 <i class="ri-check-line mr-1"></i><span x-text="t('batch_rename.no_changes')">No changes; this device will be skipped.</span>
                             </div>
 
-                            <div x-show="row.preview_open" class="border-t bg-gray-50 max-h-56 overflow-y-auto">
+                            <!-- Entity changes: unchanged parts are dimmed, the changed part is highlighted. -->
+                            <div x-show="row.preview_open" class="border-t bg-gray-50 max-h-56 overflow-y-auto text-xs">
+                                <div class="px-4 py-1.5 border-b grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 font-semibold uppercase tracking-wide text-[0.65rem] sticky top-0 bg-gray-50">
+                                    <span class="text-gray-500" x-text="t('entity.current_values')">Current</span>
+                                    <span></span>
+                                    <span class="text-green-700" x-text="t('entity.after_applying')">After applying</span>
+                                </div>
                                 <template x-for="change in row.entity_changes" :key="change.old_id">
-                                    <div class="px-4 py-2 border-b last:border-b-0 text-xs grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-center">
+                                    <div class="px-4 py-2 border-b last:border-b-0 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-center">
                                         <div class="min-w-0">
-                                            <div class="font-semibold uppercase tracking-wide text-[0.65rem] text-gray-500 mb-0.5"
-                                                 x-text="t('entity.current_values')">Current</div>
-                                            <div class="text-gray-700 truncate" x-text="change.old_name || t('entity.no_name')"></div>
-                                            <code class="font-mono text-gray-500 truncate block" x-text="change.old_id"></code>
+                                            <div class="truncate" :class="change.name_diff.same ? 'text-gray-400' : 'text-gray-700'">
+                                                <span x-show="!change.old_name" class="italic" x-text="t('entity.uses_device_name')"></span>
+                                                <span x-show="change.old_name"><span x-text="change.name_diff.prefix"></span><span class="bg-red-100 text-red-800 rounded-sm" x-text="change.name_diff.old"></span><span x-text="change.name_diff.suffix"></span></span>
+                                            </div>
+                                            <code class="font-mono truncate block" :class="change.id_diff.same ? 'text-gray-400' : 'text-gray-500'"><span x-text="change.id_diff.prefix"></span><span class="bg-red-100 text-red-800 rounded-sm" x-text="change.id_diff.old"></span><span x-text="change.id_diff.suffix"></span></code>
                                         </div>
                                         <i class="ri-arrow-right-line text-gray-400"></i>
                                         <div class="min-w-0">
-                                            <div class="font-semibold uppercase tracking-wide text-[0.65rem] text-green-700 mb-0.5"
-                                                 x-text="t('entity.after_applying')">After applying</div>
-                                            <div class="text-green-700 truncate" x-text="change.new_name || t('entity.no_name')"></div>
-                                            <code class="font-mono text-green-700 truncate block" x-text="change.new_id"></code>
+                                            <div class="truncate" :class="change.name_diff.same ? 'text-gray-400' : 'text-green-700'">
+                                                <span x-show="!change.new_name" class="italic" x-text="t('entity.uses_device_name')"></span>
+                                                <span x-show="change.new_name"><span x-text="change.name_diff.prefix"></span><span class="bg-green-100 font-semibold rounded-sm" x-text="change.name_diff.new"></span><span x-text="change.name_diff.suffix"></span></span>
+                                            </div>
+                                            <code class="font-mono truncate block" :class="change.id_diff.same ? 'text-gray-400' : 'text-green-700'"><span x-text="change.id_diff.prefix"></span><span class="bg-green-100 font-semibold rounded-sm" x-text="change.id_diff.new"></span><span x-text="change.id_diff.suffix"></span></code>
                                         </div>
                                     </div>
                                 </template>
@@ -2405,17 +2478,26 @@
                     </template>
                 </div>
 
-                <div class="p-4 border-t flex items-center justify-between gap-3">
+                <div class="p-4 border-t flex flex-wrap items-center justify-between gap-3">
                     <div class="text-sm text-gray-500">
-                        <span x-text="batchRenameReadyRows.length"></span>
-                        <span x-text="t('batch_rename.devices_to_rename')">devices to rename</span>
+                        <div>
+                            <span x-text="batchRenameReadyRows.length"></span>
+                            <span x-text="t('batch_rename.devices_to_rename')">devices to rename</span>
+                        </div>
+                        <div x-show="batchRenameConflictRows.length" class="text-red-600 flex flex-wrap items-center gap-2">
+                            <span><i class="ri-error-warning-line mr-1"></i><span x-text="t('batch_rename.conflicts_block', {count: batchRenameConflictRows.length})"></span></span>
+                            <button @click="skipBatchRows(batchRenameConflictRows.map(row => row.device_id))"
+                                    class="underline hover:no-underline"
+                                    :disabled="batchRename.submitting"
+                                    x-text="t('batch_rename.skip_conflicting')">Skip them</button>
+                        </div>
                     </div>
                     <div class="flex items-center gap-2">
                         <button @click="closeBatchRenameReview()" class="btn btn-ghost"
                                 :disabled="batchRename.submitting" x-text="t('buttons.cancel')">Cancel</button>
                         <button @click="submitBatchRename()"
                                 class="btn btn-primary"
-                                :disabled="batchRename.submitting || batchRename.previewing || batchRenameReadyRows.length === 0 || batchRenameHasConflicts">
+                                :disabled="batchRename.submitting || batchRename.previewing || batchRename.pendingEdit || batchRenameReadyRows.length === 0 || batchRenameHasConflicts">
                             <i x-show="batchRename.submitting" class="ri-loader-4-line animate-spin mr-2"></i>
                             <span x-text="`${t('batch_rename.rename')} ${batchRenameReadyRows.length} ${t('units.devices').toLowerCase()}`"></span>
                         </button>
@@ -2425,8 +2507,20 @@
         </div>
 
         <!-- Background Job Progress Panel -->
+        <!-- Minimized job: a small progress chip; click to open the panel again. -->
+        <button x-cloak
+                x-show="jobPanel.show && jobPanel.minimized"
+                @click="jobPanel.minimized = false"
+                class="fixed bottom-20 left-4 z-50 bg-white border border-blue-200 shadow-lg rounded-full pl-3 pr-4 py-2 text-sm text-blue-700 flex items-center gap-2 hover:bg-blue-50">
+            <i class="ri-loader-4-line animate-spin"></i>
+            <span x-text="jobPanel.titleKey ? t(jobPanel.titleKey) : t('jobs.working')"></span>
+            <span x-show="jobPanel.job?.progress?.total > 0"
+                  class="font-medium"
+                  x-text="`${jobPanel.job?.progress?.done}/${jobPanel.job?.progress?.total}`"></span>
+        </button>
+
         <div x-cloak
-             x-show="jobPanel.show"
+             x-show="jobPanel.show && !jobPanel.minimized"
              x-transition:enter="transition ease-out duration-200"
              x-transition:enter-start="opacity-0"
              x-transition:enter-end="opacity-100"
@@ -2460,7 +2554,9 @@
                     </template>
 
                     <!-- Current item / final message -->
-                    <p class="text-sm text-gray-600 mb-3 truncate"
+                    <!-- A running job's current item fits one line; a final message or error is shown in full. -->
+                    <p class="text-sm mb-3"
+                       :class="!isJobTerminal(jobPanel.job) ? 'text-gray-600 truncate' : (jobFailed(jobPanel.job) ? 'text-red-700 wrap-break-word whitespace-pre-line max-h-48 overflow-y-auto' : 'text-gray-600 wrap-break-word whitespace-pre-line')"
                        x-text="isJobTerminal(jobPanel.job) ? (jobFailed(jobPanel.job) ? (jobPanel.job.error || t('jobs.failed')) : ((jobPanel.job.result && jobPanel.job.result.message) || t('jobs.completed'))) : (jobPanel.job && jobPanel.job.progress && jobPanel.job.progress.current) || t('jobs.working')"></p>
 
                     <template x-if="isJobTerminal(jobPanel.job) && jobPanel.kind === 'rename_devices' && jobPanel.job?.result?.devices">
@@ -2548,6 +2644,12 @@
                     </template>
 
                     <div class="flex justify-end gap-2 mt-4">
+                        <button x-show="!isJobTerminal(jobPanel.job)"
+                                @click="jobPanel.minimized = true"
+                                class="btn btn-ghost">
+                            <i class="ri-subtract-line mr-1"></i>
+                            <span x-text="t('jobs.run_in_background')">Run in background</span>
+                        </button>
                         <button x-show="isJobTerminal(jobPanel.job) && jobPanel.kind === 'rename_devices' && jobPanel.job?.result?.failed"
                                 @click="retryFailedBatchDevices(jobPanel.job)"
                                 class="btn btn-ghost">
@@ -2574,7 +2676,9 @@
              x-transition:leave-start="opacity-100"
              x-transition:leave-end="opacity-0"
              class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
-             @click.self="deleteModal.show = false">
+             x-data="{ pressedOutside: false }"
+             @mousedown="pressedOutside = $event.target === $el"
+             @click.self="if (pressedOutside) deleteModal.show = false; pressedOutside = false">
             <div class="bg-white rounded-lg shadow-xl max-w-md w-full mx-4 p-6"
                  x-transition:enter="transition ease-out duration-200"
                  x-transition:enter-start="opacity-0 scale-95"
@@ -2612,7 +2716,9 @@
              x-transition:enter-start="opacity-0"
              x-transition:enter-end="opacity-100"
              class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-             @click.self="closeSwap()">
+             x-data="{ pressedOutside: false }"
+             @mousedown="pressedOutside = $event.target === $el"
+             @click.self="if (pressedOutside) closeSwap(); pressedOutside = false">
             <div class="bg-white rounded-xl shadow-xl max-w-3xl w-full max-h-[90vh] overflow-y-auto"
                  x-transition:enter="transition ease-out duration-200"
                  x-transition:enter-start="opacity-0 scale-95"
@@ -2920,6 +3026,7 @@
                     pollUrl: null,
                     job: null,
                     showLog: false,   // log tail is collapsed by default
+                    minimized: false, // running in the background, shown as a small chip
                     timer: null,
                     onDone: null,
                 },
@@ -2962,6 +3069,9 @@
                     resetEntityIds: false,
                     resetDeviceNames: false,
                     resetEntityNames: false,
+                    showResetOptions: false,  // the individual reset options are expanded
+                    hideUnchanged: true,      // collapse reviewed devices without changes
+                    pendingEdit: false,       // a typed name waits for its preview
                     previewing: false,
                     previewGeneration: 0,
                     submitting: false,
@@ -4216,6 +4326,11 @@
                 },
 
                 toggleBatchRenameMode() {
+                    // Leaving batch mode drops typed device names: ask first.
+                    if (this.batchRename.mode && this.batchRenameEditedDraftCount > 0 &&
+                        !window.confirm(this.t('batch_rename.discard_confirm', {count: this.batchRenameEditedDraftCount}))) {
+                        return;
+                    }
                     this.batchRename.mode = !this.batchRename.mode;
                     if (!this.batchRename.mode) {
                         this.batchRename.selected = [];
@@ -4284,6 +4399,24 @@
                     this.batchRename.selected = [...new Set([...this.batchRename.selected, ...areaIds])];
                 },
 
+                // Every device in the home that needs a rename, whatever category is open.
+                selectNeedingRenameBatchDevices() {
+                    const ids = this.hierarchy.devices
+                        .filter(device => this.showDisabled || !device.disabled_by)
+                        .filter(device => this.deviceNeedsRename(device))
+                        .map(device => device.id);
+                    this.batchRename.selected = [...new Set([...this.batchRename.selected, ...ids])];
+                    if (!ids.length) this.showMessage(this.t('batch_rename.none_need_rename'), 'success');
+                },
+
+                // Device names typed in the review that differ from the current ones.
+                get batchRenameEditedDraftCount() {
+                    return Object.entries(this.batchRename.drafts).filter(([deviceId, baseName]) => {
+                        const device = this.hierarchy.devices.find(item => item.id === deviceId);
+                        return device && baseName.trim() !== (device.base_name || '');
+                    }).length;
+                },
+
                 selectFloorBatchDevices() {
                     const floorId = this.selectedAreaData?.floor_id;
                     if (!floorId) return;
@@ -4317,11 +4450,84 @@
                             device_changed: false,
                             preview_error: '',
                             has_changes: false,
+                            previewed: false,  // the server preview has filled this row
+                            touched: false,    // the user edited its name: never hide it
                             preview_open: false
                         };
                     });
                     this.batchRename.showReview = true;
                     await this.refreshBatchRenamePreviews();
+                    // Conflicts first, then real changes, unchanged devices last.
+                    // Only sorted once, so rows never jump while being edited.
+                    const rank = row => row.conflicts?.length ? 0 : (row.has_changes ? 1 : 2);
+                    this.batchRename.rows = [...this.batchRename.rows].sort((a, b) => rank(a) - rank(b));
+                },
+
+                // Remove devices from the review and the selection, e.g. ones with conflicts.
+                async skipBatchRows(deviceIds) {
+                    const skipped = new Set(deviceIds);
+                    this.batchRename.rows = this.batchRename.rows.filter(row => !skipped.has(row.device_id));
+                    this.batchRename.selected = this.batchRename.selected.filter(id => !skipped.has(id));
+                    if (!this.batchRename.rows.length) {
+                        this.closeBatchRenameReview();
+                        return;
+                    }
+                    // Conflicts between the remaining devices may be gone now.
+                    await this.refreshBatchRenamePreviews();
+                },
+
+                // "Start fresh" is all three resets at once: the devices look as if just added.
+                get batchFreshStart() {
+                    const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
+                    return resetDeviceNames && resetEntityNames && resetEntityIds;
+                },
+
+                get batchFreshStartPartial() {
+                    const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
+                    return !this.batchFreshStart && (resetDeviceNames || resetEntityNames || resetEntityIds);
+                },
+
+                setBatchFreshStart(enabled) {
+                    this.batchRename.resetEntityIds = enabled;
+                    this.batchRename.resetDeviceNames = enabled;
+                    this.batchRename.resetEntityNames = enabled;
+                    this.refreshBatchRenamePreviews();
+                },
+
+                isBatchRowHidden(row) {
+                    return this.batchRename.hideUnchanged && row.previewed && !row.touched &&
+                        !row.has_changes && !row.conflicts?.length;
+                },
+
+                get batchUnchangedRowCount() {
+                    return this.batchRename.rows.filter(row => row.previewed && !row.has_changes && !row.conflicts?.length).length;
+                },
+
+                get batchHiddenRowCount() {
+                    return this.batchRename.rows.filter(row => this.isBatchRowHidden(row)).length;
+                },
+
+                get batchRenameConflictRows() {
+                    return this.batchRename.rows.filter(row => row.conflicts?.length);
+                },
+
+                // Split two strings into a shared prefix and suffix around what differs.
+                diffParts(before, after) {
+                    before = before || '';
+                    after = after || '';
+                    if (before === after) return {same: true, prefix: before, old: '', new: '', suffix: ''};
+                    let start = 0;
+                    while (start < before.length && start < after.length && before[start] === after[start]) start++;
+                    let end = 0;
+                    while (end < before.length - start && end < after.length - start &&
+                           before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+                    return {
+                        same: false,
+                        prefix: before.slice(0, start),
+                        old: before.slice(start, before.length - end),
+                        new: after.slice(start, after.length - end),
+                        suffix: before.slice(before.length - end)
+                    };
                 },
 
                 rememberBatchRenameDraft(deviceId, baseName) {
@@ -4340,6 +4546,7 @@
                 async refreshBatchRenamePreviews() {
                     const previewGeneration = ++this.batchRename.previewGeneration;
                     this.batchRename.previewing = true;
+                    this.batchRename.pendingEdit = false;
                     this.batchRename.error = '';
                     try {
                         const sourceRows = this.batchRename.rows;
@@ -4380,8 +4587,13 @@
                                 device_changed: preview.device_changed === true,
                                 z2m: preview.z2m || null,
                                 preview_error: preview.error || '',
+                                previewed: true,
                                 planned_entities: planned,
-                                entity_changes: planned.filter(entity => entity.changed),
+                                entity_changes: planned.filter(entity => entity.changed).map(entity => ({
+                                    ...entity,
+                                    name_diff: this.diffParts(entity.old_name, entity.new_name),
+                                    id_diff: this.diffParts(entity.old_id, entity.new_id)
+                                })),
                                 conflicts: []
                             };
                         });
@@ -4448,7 +4660,7 @@
                 },
 
                 async submitBatchRename() {
-                    if (this.batchRename.submitting || this.batchRenameHasConflicts || !this.batchRenameReadyRows.length) return;
+                    if (this.batchRename.submitting || this.batchRename.pendingEdit || this.batchRenameHasConflicts || !this.batchRenameReadyRows.length) return;
                     this.batchRename.submitting = true;
                     this.batchRename.error = '';
                     try {
@@ -5006,6 +5218,7 @@
                     this.jobPanel.titleKey = titleKey;
                     this.jobPanel.onDone = onDone;
                     this.jobPanel.showLog = false;
+                    this.jobPanel.minimized = false;
                     this.jobPanel.show = true;
                     if (this.isJobTerminal(job)) {
                         this.finishJob();
@@ -5040,6 +5253,7 @@
                         this.jobActionItems(finished).length > 0 ||
                         (this.jobPanel.kind === 'rename_device' && this.deviceJobIssues(finished?.result).length > 0);
                     if (finished && !this.jobFailed(finished) && !keepResultSummary) this.closeJobPanel();
+                    else this.jobPanel.minimized = false;  // a minimized job's result must be seen
                     if (cb) await cb(finished);
                 },
 
@@ -5050,6 +5264,7 @@
                 closeJobPanel() {
                     this.stopJobPolling();
                     this.jobPanel.show = false;
+                    this.jobPanel.minimized = false;
                     this.jobPanel.job = null;
                     this.jobPanel.pollUrl = null;
                     this.jobPanel.onDone = null;

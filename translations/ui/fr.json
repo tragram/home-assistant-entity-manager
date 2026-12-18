@@ -102,7 +102,8 @@
     "current_values_guide": "Gris = nom et ID actuels",
     "proposed_values_guide": "Vert = résultat après application",
     "current_values": "Actuel",
-    "after_applying": "Après application"
+    "after_applying": "Après application",
+    "uses_device_name": "(nom de l’appareil)"
   },
   "virtual_devices": {
     "automations": "Automatisations",
@@ -198,8 +199,8 @@
     "select_category": "Sélectionner une catégorie",
     "disabled_badge": "désactivé",
     "filter_placeholder": "Filtrer les appareils...",
-    "reset_entity_ids": "Réinitialiser tous les ID et noms d’entité",
-    "reset_entity_ids_hint": "Recréer tous les ID et noms affichés des entités à partir des modèles actuels."
+    "reset_entity_ids": "ID et noms d’entité : recréer à partir des noms de l’intégration",
+    "reset_entity_ids_hint": "Remplace les noms d’entité que vous avez définis. Les traductions de noms apprises s’appliquent toujours."
   },
   "batch_rename": {
     "select_devices": "Sélectionner des appareils",
@@ -222,10 +223,26 @@
     "status_completed": "Terminé",
     "status_warning": "Avertissement",
     "status_failed": "Échec",
-    "reset_device_names": "Rétablir les noms d’appareils de l’intégration",
-    "reset_device_names_hint": "Supprime les noms d’appareils personnalisés enregistrés dans Home Assistant. Les IDs d’entité suivent le nom de l’intégration.",
-    "reset_entity_names": "Rétablir les noms d’entités de l’intégration",
-    "reset_entity_names_hint": "Supprime les noms d’entités personnalisés enregistrés dans Home Assistant. Les IDs d’entité suivent le nom de l’intégration."
+    "reset_device_names": "Noms d’appareil : utiliser celui de l’intégration",
+    "reset_device_names_hint": "Supprime les noms d’appareil définis dans Home Assistant. Les noms de base ci-dessous ne sont pas utilisés.",
+    "reset_entity_names": "Noms d’entité : utiliser ceux de l’intégration",
+    "reset_entity_names_hint": "Supprime les noms d’entité que vous avez définis et ignore les traductions apprises. Les ID d’entité sont aussi recréés.",
+    "select_needing_rename": "Sélectionner tous ceux à renommer",
+    "select_needing_rename_hint": "Sélectionner tous les appareils de la maison à renommer, toutes catégories confondues",
+    "none_need_rename": "Aucun appareil à renommer",
+    "discard_confirm": "Abandonner les noms d’appareil saisis ? ({count} modifiés)",
+    "fresh_start": "Repartir de zéro, comme si les appareils venaient d’être ajoutés",
+    "fresh_start_hint": "Supprime les noms d’appareil et d’entité que vous avez définis et recrée tous les ID d’entité à partir des noms de l’intégration et de vos modèles.",
+    "choose_resets": "Choisir ce qui est réinitialisé",
+    "base_name_reset_hint": "Utilise le nom d’appareil de l’intégration tant que les noms d’appareil sont réinitialisés.",
+    "unchanged_hidden": "Masqués, sans changement : {count}",
+    "unchanged_shown": "Sans changement : {count}",
+    "show_unchanged": "Les afficher",
+    "hide_unchanged": "Les masquer",
+    "skip": "Ignorer",
+    "skip_hint": "Exclure cet appareil du renommage",
+    "conflicts_block": "Avec conflits : {count}. Corrigez-les ou ignorez-les pour continuer.",
+    "skip_conflicting": "Les ignorer"
   },
   "units": {
     "entities": "Entités",
@@ -417,6 +434,7 @@
     "action_kind_scene": "Scène",
     "action_kind_group": "Groupe",
     "action_kind_dashboard": "Tableau de bord",
-    "action_kind_error": "Non vérifié"
+    "action_kind_error": "Non vérifié",
+    "run_in_background": "Exécuter en arrière-plan"
   }
 }

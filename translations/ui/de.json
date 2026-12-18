@@ -102,7 +102,8 @@
     "current_values_guide": "Grau = aktueller Name und ID",
     "proposed_values_guide": "Grün = Ergebnis nach dem Anwenden",
     "current_values": "Aktuell",
-    "after_applying": "Nach dem Anwenden"
+    "after_applying": "Nach dem Anwenden",
+    "uses_device_name": "(Gerätename)"
   },
   "virtual_devices": {
     "automations": "Automatisierungen",
@@ -198,8 +199,8 @@
     "select_category": "Kategorie auswählen",
     "disabled_badge": "deaktiviert",
     "filter_placeholder": "Geräte filtern...",
-    "reset_entity_ids": "Alle Entitäts-IDs und Namen zurücksetzen",
-    "reset_entity_ids_hint": "Alle Entitäts-IDs und Anzeigenamen aus den aktuellen Namensvorlagen neu erstellen."
+    "reset_entity_ids": "Entitäts-IDs und Namen: aus den Namen der Integration neu erstellen",
+    "reset_entity_ids_hint": "Ersetzt selbst vergebene Entitätsnamen. Gelernte Namensübersetzungen gelten weiterhin."
   },
   "batch_rename": {
     "select_devices": "Geräte auswählen",
@@ -222,10 +223,26 @@
     "status_completed": "Abgeschlossen",
     "status_warning": "Warnung",
     "status_failed": "Fehlgeschlagen",
-    "reset_device_names": "Gerätenamen auf Integrationsnamen zurücksetzen",
-    "reset_device_names_hint": "Entfernt in Home Assistant gespeicherte eigene Gerätenamen. Entity-IDs folgen dem Integrationsnamen.",
-    "reset_entity_names": "Entity-Namen auf Integrationsnamen zurücksetzen",
-    "reset_entity_names_hint": "Entfernt in Home Assistant gespeicherte eigene Entity-Namen. Entity-IDs folgen dem Integrationsnamen."
+    "reset_device_names": "Gerätenamen: Namen der Integration verwenden",
+    "reset_device_names_hint": "Entfernt die in Home Assistant vergebenen Gerätenamen. Die Basisnamen unten werden nicht verwendet.",
+    "reset_entity_names": "Entitätsnamen: Namen der Integration verwenden",
+    "reset_entity_names_hint": "Entfernt selbst vergebene Entitätsnamen und ignoriert gelernte Namensübersetzungen. Auch die Entitäts-IDs werden neu erstellt.",
+    "select_needing_rename": "Alle umzubenennenden auswählen",
+    "select_needing_rename_hint": "Alle Geräte im Zuhause auswählen, die umbenannt werden müssen, in jeder Kategorie",
+    "none_need_rename": "Keine Geräte müssen umbenannt werden",
+    "discard_confirm": "Eingegebene Gerätenamen verwerfen? ({count} geändert)",
+    "fresh_start": "Neu beginnen, als wären die Geräte gerade hinzugefügt",
+    "fresh_start_hint": "Entfernt selbst vergebene Geräte- und Entitätsnamen und erstellt alle Entitäts-IDs aus den Namen der Integration und deinen Namensvorlagen neu.",
+    "choose_resets": "Auswählen, was zurückgesetzt wird",
+    "base_name_reset_hint": "Verwendet den Gerätenamen der Integration, solange Gerätenamen zurückgesetzt werden.",
+    "unchanged_hidden": "Ausgeblendet, ohne Änderungen: {count}",
+    "unchanged_shown": "Ohne Änderungen: {count}",
+    "show_unchanged": "Anzeigen",
+    "hide_unchanged": "Ausblenden",
+    "skip": "Überspringen",
+    "skip_hint": "Dieses Gerät nicht umbenennen",
+    "conflicts_block": "Mit Konflikten: {count}. Behebe oder überspringe sie, um fortzufahren.",
+    "skip_conflicting": "Überspringen"
   },
   "units": {
     "entities": "Entitäten",
@@ -417,6 +434,7 @@
     "action_kind_scene": "Szene",
     "action_kind_group": "Gruppe",
     "action_kind_dashboard": "Dashboard",
-    "action_kind_error": "Nicht geprüft"
+    "action_kind_error": "Nicht geprüft",
+    "run_in_background": "Im Hintergrund ausführen"
   }
 }

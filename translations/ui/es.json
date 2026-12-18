@@ -102,7 +102,8 @@
     "current_values_guide": "Gris = nombre e ID actuales",
     "proposed_values_guide": "Verde = resultado tras aplicar",
     "current_values": "Actual",
-    "after_applying": "Después de aplicar"
+    "after_applying": "Después de aplicar",
+    "uses_device_name": "(nombre del dispositivo)"
   },
   "virtual_devices": {
     "automations": "Automatizaciones",
@@ -198,8 +199,8 @@
     "select_category": "Seleccionar una categoría",
     "disabled_badge": "desactivado",
     "filter_placeholder": "Filtrar dispositivos...",
-    "reset_entity_ids": "Restablecer todos los ID y nombres de entidad",
-    "reset_entity_ids_hint": "Volver a crear todos los ID y nombres visibles de entidad con las plantillas actuales."
+    "reset_entity_ids": "ID y nombres de entidad: recrear a partir de los nombres de la integración",
+    "reset_entity_ids_hint": "Sustituye los nombres de entidad que hayas puesto. Las traducciones de nombres aprendidas se siguen aplicando."
   },
   "batch_rename": {
     "select_devices": "Seleccionar dispositivos",
@@ -222,10 +223,26 @@
     "status_completed": "Completado",
     "status_warning": "Advertencia",
     "status_failed": "Fallido",
-    "reset_device_names": "Restablecer nombres de dispositivos a los de la integración",
-    "reset_device_names_hint": "Elimina los nombres personalizados de dispositivos guardados en Home Assistant. Los IDs de entidad siguen el nombre de la integración.",
-    "reset_entity_names": "Restablecer nombres de entidades a los de la integración",
-    "reset_entity_names_hint": "Elimina los nombres personalizados de entidades guardados en Home Assistant. Los IDs de entidad siguen el nombre de la integración."
+    "reset_device_names": "Nombres de dispositivo: usar el de la integración",
+    "reset_device_names_hint": "Elimina los nombres de dispositivo puestos en Home Assistant. Los nombres base de abajo no se usan.",
+    "reset_entity_names": "Nombres de entidad: usar los de la integración",
+    "reset_entity_names_hint": "Elimina los nombres de entidad que hayas puesto e ignora las traducciones aprendidas. Los ID de entidad también se recrean.",
+    "select_needing_rename": "Seleccionar todos los que necesitan cambio",
+    "select_needing_rename_hint": "Seleccionar todos los dispositivos de la casa que necesitan un cambio de nombre, en cualquier categoría",
+    "none_need_rename": "Ningún dispositivo necesita un cambio de nombre",
+    "discard_confirm": "¿Descartar los nombres de dispositivo escritos? ({count} cambiados)",
+    "fresh_start": "Empezar de cero, como si los dispositivos se acabaran de añadir",
+    "fresh_start_hint": "Elimina los nombres de dispositivo y de entidad que hayas puesto y recrea todos los ID de entidad a partir de los nombres de la integración y tus plantillas.",
+    "choose_resets": "Elegir qué restablecer",
+    "base_name_reset_hint": "Usa el nombre de dispositivo de la integración mientras se restablecen los nombres de dispositivo.",
+    "unchanged_hidden": "Ocultos, sin cambios: {count}",
+    "unchanged_shown": "Sin cambios: {count}",
+    "show_unchanged": "Mostrarlos",
+    "hide_unchanged": "Ocultarlos",
+    "skip": "Omitir",
+    "skip_hint": "Dejar este dispositivo fuera del cambio de nombre",
+    "conflicts_block": "Con conflictos: {count}. Corrígelos u omítelos para continuar.",
+    "skip_conflicting": "Omitirlos"
   },
   "units": {
     "entities": "Entidades",
@@ -417,6 +434,7 @@
     "action_kind_scene": "Escena",
     "action_kind_group": "Grupo",
     "action_kind_dashboard": "Panel",
-    "action_kind_error": "Sin comprobar"
+    "action_kind_error": "Sin comprobar",
+    "run_in_background": "Ejecutar en segundo plano"
   }
 }

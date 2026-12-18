@@ -691,7 +691,9 @@
         </div>
 
         <!-- Add Modal -->
-        <div class="modal-overlay" x-show="showAddModal" x-cloak @click.self="showAddModal = false">
+        <div class="modal-overlay" x-show="showAddModal" x-cloak x-data="{ pressedOutside: false }"
+             @mousedown="pressedOutside = $event.target === $el"
+             @click.self="if (pressedOutside) showAddModal = false; pressedOutside = false">
             <div class="modal">
                 <h3>
                     <i class="ri-add-circle-line"></i>
