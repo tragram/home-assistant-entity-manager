@@ -29,7 +29,7 @@ from entity_restructurer import EntityRestructurer
 from ha_client import HomeAssistantClient
 from ha_websocket import HomeAssistantWebSocket
 from integration_bridge import extract_z2m_ieee
-from jobs import TERMINAL_STATES, JobStore, JobWorker, new_job
+from jobs import PENDING_REFERENCES, TERMINAL_STATES, JobStore, JobWorker, new_job
 from logging_config import configure_logging
 from lovelace_updater import LovelaceUpdater
 from name_slug import normalize_name
@@ -553,6 +553,28 @@ def _plan_entity_items(
     return plan_entities(restructurer, entity_ids, states_by_id, captured, options, _suffix_mappings())
 
 
+def _record_rename(ctx: Any, old_entity_id: str, new_entity_id: str) -> None:
+    """Persist an ID change in the job until its references are rewritten.
+
+    Contexts outside a stored job (previews, tests) have nothing to persist.
+    """
+    record = getattr(ctx, "record_rename", None)
+    if record is not None:
+        record(old_entity_id, new_entity_id)
+
+
+def _pending_renames(ctx: Any, known: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return every ID change of the job: the recorded ones and ``known``.
+
+    The recorded ones also hold changes of a device that failed afterwards,
+    whose own result never returned them.
+    """
+    recorded = getattr(ctx, "pending_renames", None)
+    pairs = [tuple(pair) for pair in recorded()] if recorded is not None else []
+    seen = set(pairs)
+    return pairs + [pair for pair in known if tuple(pair) not in seen]
+
+
 async def _apply_entity_plans(
     entity_registry: EntityRegistry,
     restructurer: EntityRestructurer,
@@ -593,6 +615,7 @@ async def _apply_entity_plans(
                 # later failures must not discard this pair.
                 if id_changed:
                     outcome["rename_pairs"].append((plan.old_id, plan.new_id))
+                    _record_rename(ctx, plan.old_id, plan.new_id)
                 ctx.log("RENAME", f"{plan.old_id} -> {plan.new_id}")
         ctx.progress(index, total, current=plan.old_id)
     return outcome
@@ -661,9 +684,6 @@ async def execute_direct_handler(job, ctx):
 
     results["message"] = f"{len(results['success'])} entities renamed" + _action_summary(results["action_required"])
     return results
-
-
-renamer_state["worker"].register("execute_direct", execute_direct_handler)
 
 
 # Global reference checker instance (cached)
@@ -1375,7 +1395,39 @@ def _parse_device_item(item: Any, require_name: bool = True) -> tuple[Optional[d
         return None, error
     if entity_suffixes:
         parsed["entity_suffixes"] = entity_suffixes
+    expected, error = _validated_expected_plan(item.get("expected"))
+    if error:
+        return None, error
+    if expected is not None:
+        parsed["expected"] = expected
     return parsed, None
+
+
+def _validated_expected_plan(raw: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Validate the preview a device rename was approved with.
+
+    ``new_name`` is the device name and ``entity_ids`` maps each entity whose
+    ID changes to its new ID. The job refuses to run a plan that differs.
+    """
+    if raw is None:
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "expected must be an object"
+    expected: dict[str, Any] = {}
+    if "new_name" in raw:
+        if not isinstance(raw["new_name"], str) or len(raw["new_name"]) > 255:
+            return None, "Invalid expected device name"
+        expected["new_name"] = raw["new_name"]
+    if "entity_ids" in raw:
+        entity_ids = raw["entity_ids"]
+        if not isinstance(entity_ids, dict) or len(entity_ids) > MAX_BATCH_ENTITY_RENAMES:
+            return None, "Invalid expected entity IDs"
+        for old_id, new_id in entity_ids.items():
+            valid_new = isinstance(new_id, str) and sanitize_entity_id(new_id) == new_id
+            if sanitize_entity_id(old_id) != old_id or not valid_new:
+                return None, f"Invalid expected entity ID for {old_id}"
+        expected["entity_ids"] = dict(entity_ids)
+    return expected, None
 
 
 def _validated_device_renames(
@@ -1613,6 +1665,10 @@ async def _update_entity_references(
     )
     for item in result["action_required"]:
         ctx.log("ACTION", _describe_action(item))
+    # Every reference was rewritten or is listed as a manual follow-up.
+    clear = getattr(ctx, "clear_pending_renames", None)
+    if clear is not None:
+        clear()
     return result
 
 
@@ -1653,31 +1709,123 @@ async def rename_device_handler(job, ctx):
     return await _rename_device(job["payload"], ctx)
 
 
-async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: bool = True) -> dict[str, Any]:
+class _RenameSession:
+    """One Home Assistant connection, state list and registry snapshot.
+
+    A batch renames all its devices through one session instead of
+    connecting and loading everything again for every device. The registry
+    is reloaded after each device changed it, which is also the snapshot the
+    next device plans from.
+    """
+
+    def __init__(self) -> None:
+        """Create a closed session; ``open`` connects it."""
+        self.ws: Optional[HomeAssistantWebSocket] = None
+        self.dependency_updater: Optional[DependencyUpdater] = None
+        self.reference_updater: Optional[ReferenceUpdater] = None
+        self.states: list[dict[str, Any]] = []
+        self.structure_fresh = False  # the restructurer holds the current registry
+
+    async def open(self) -> "_RenameSession":
+        """Connect and load the registry and states."""
+        token = os.getenv("HA_TOKEN")
+        self.ws = HomeAssistantWebSocket(_ws_url(), token)
+        await self.ws.connect()
+        await init_client()
+        await self.load_structure()
+        self.dependency_updater = DependencyUpdater(os.getenv("HA_URL"), token)
+        self.reference_updater = ReferenceUpdater(self.dependency_updater, LovelaceUpdater(self.ws))
+        self.states = await self.dependency_updater.get_states()
+        return self
+
+    async def load_structure(self) -> None:
+        """Reload the registry snapshot from Home Assistant."""
+        await renamer_state["restructurer"].load_structure(self.ws)
+        self.structure_fresh = True
+
+    async def close(self) -> None:
+        """Disconnect; never raises, so it cannot hide the error that led here."""
+        if self.ws is None:
+            return
+        try:
+            await self.ws.disconnect()
+        except Exception as error:  # noqa: BLE001 - closing is best effort
+            logger.warning("Closing the Home Assistant connection failed: %s", error)
+        self.ws = None
+
+
+async def _open_rename_session() -> _RenameSession:
+    """Open a rename session, closing it again if loading fails."""
+    session = _RenameSession()
+    try:
+        return await session.open()
+    except Exception:
+        await session.close()
+        raise
+
+
+def _plan_drift(plan: Any, expected: Optional[dict[str, Any]]) -> Optional[str]:
+    """Describe how a plan differs from the preview the user approved, if it does.
+
+    The preview plans from the page's snapshot; Home Assistant may have
+    changed since. Only what the user saw is compared: the device name and
+    the entity ID changes.
+    """
+    if not expected:
+        return None
+    differences = []
+    if "new_name" in expected and expected["new_name"] != plan.new_name:
+        differences.append(f"device name {expected['new_name']!r} is now {plan.new_name!r}")
+    if "entity_ids" in expected:
+        actual = {entity.old_id: entity.new_id for entity in plan.entities if entity.new_id != entity.old_id}
+        approved = expected["entity_ids"]
+        for old_id in sorted(set(actual) | set(approved)):
+            if actual.get(old_id) != approved.get(old_id):
+                was = approved.get(old_id, "unchanged")
+                differences.append(f"{old_id} -> {was} is now {actual.get(old_id, 'unchanged')}")
+    if not differences:
+        return None
+    shown = "; ".join(differences[:3])
+    if len(differences) > 3:
+        shown += f"; {len(differences) - 3} more"
+    return f"Home Assistant changed since the preview ({shown}). Nothing was renamed; review it again."
+
+
+async def _rename_device(
+    payload: dict[str, Any],
+    ctx: Any,
+    update_references: bool = True,
+    session: Optional[_RenameSession] = None,
+) -> dict[str, Any]:
     """Run one device rename; see ``rename_device_handler``.
 
     The whole rename is planned before anything is written, from the same
     planner the preview uses. With ``update_references=False`` the entity ID
     changes are returned as ``rename_pairs`` instead, so a batch rewrites
-    every config only once.
+    every config only once. A batch passes its ``session``; without one the
+    rename opens and closes its own.
     """
     device_id = payload["device_id"]
     request_ = _device_request(payload)
-    base_url = os.getenv("HA_URL")
-    token = os.getenv("HA_TOKEN")
-
-    ws = HomeAssistantWebSocket(_ws_url(), token)
-    await ws.connect()
+    own_session = session is None
+    if session is None:
+        session = await _open_rename_session()
     try:
-        await init_client()
         restructurer = renamer_state["restructurer"]
-        await restructurer.load_structure(ws)
-        dependency_updater = DependencyUpdater(base_url, token)
-        reference_updater = ReferenceUpdater(dependency_updater, LovelaceUpdater(ws))
-        cached_states = await dependency_updater.get_states()
+        if not session.structure_fresh:
+            await session.load_structure()
+        ws = session.ws
+        dependency_updater = session.dependency_updater
+        reference_updater = session.reference_updater
+        cached_states = session.states
         plan = plan_device(restructurer, request_, _states_by_id(cached_states), _suffix_mappings())
+        drift = _plan_drift(plan, payload.get("expected"))
+        if drift:
+            raise RuntimeError(drift)
         device_info = restructurer.devices.get(device_id, {})
 
+        # From here on the registry changes: the next device must reload it.
+        session.structure_fresh = False
         device_registry = DeviceRegistry(ws)
         if plan.device_changed and not await device_registry.rename_device(device_id, plan.name_by_user):
             raise RuntimeError("Failed to rename device in Home Assistant")
@@ -1694,7 +1842,7 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
 
         logger.info("Renaming %d entities of device %s (%s)", len(plan.entities), device_id, plan.new_name)
         applied = await _apply_entity_plans(EntityRegistry(ws), restructurer, plan.entities, ctx)
-        await restructurer.load_structure(ws)
+        await session.load_structure()
 
         rename_pairs = applied["rename_pairs"]
         references = await _update_entity_references(
@@ -1737,7 +1885,8 @@ async def _rename_device(payload: dict[str, Any], ctx: Any, update_references: b
         return result
 
     finally:
-        await ws.disconnect()
+        if own_session:
+            await session.close()
         # Entity IDs may have changed even when a later step failed.
         invalidate_reference_checker_cache()
 
@@ -1763,6 +1912,10 @@ class _BatchDeviceRenameContext:
         """Prefix a child log entry with its device name."""
         self.parent.log(step, f"{self.device_name}: {message}")
 
+    def record_rename(self, old_entity_id: str, new_entity_id: str) -> None:
+        """Record an ID change in the batch job."""
+        _record_rename(self.parent, old_entity_id, new_entity_id)
+
 
 async def _update_batch_references(rename_pairs: list[tuple[str, str]], ctx: Any) -> dict[str, Any]:
     """Rewrite references once for every entity ID a device batch changed."""
@@ -1779,6 +1932,63 @@ async def _update_batch_references(rename_pairs: list[tuple[str, str]], ctx: Any
         await ws.disconnect()
 
 
+async def _rename_batch_device(
+    item: dict[str, Any],
+    index: int,
+    total: int,
+    ctx: Any,
+    session: Optional[_RenameSession],
+    results: list[dict[str, Any]],
+    rename_pairs: list[tuple[str, str]],
+) -> Optional[_RenameSession]:
+    """Rename one device of a batch, appending its outcome to ``results``.
+
+    Returns the session for the next device: the same one, or ``None`` after
+    a failure, so a dropped connection is not reused for every later device.
+    """
+    device_id = item["device_id"]
+    restructurer = renamer_state["restructurer"]
+    device = restructurer.devices.get(device_id, {}) if restructurer is not None else {}
+    # The current name, so a reset without a typed name is still readable.
+    label = item.get("base_name") or device.get("name_by_user") or device.get("name") or device_id
+    child_ctx = _BatchDeviceRenameContext(ctx, index, total + 1, label)
+    ctx.log("DEVICE", f"Starting {label}")
+    try:
+        if session is None:
+            session = await _open_rename_session()
+        result = await _rename_device(item, child_ctx, update_references=False, session=session)
+    except Exception as error:  # noqa: BLE001 - the remaining devices must continue
+        logger.exception("Batch rename failed for device %s", device_id)
+        results.append(
+            {
+                "device_id": device_id,
+                "new_name": label,
+                **_request_fields(item),
+                "status": "failed",
+                "error": str(error),
+            }
+        )
+        ctx.log("ERROR", f"{label}: {error}")
+        ctx.progress(index, total + 1, current=f"Finished {label}")
+        if session is not None:
+            await session.close()
+        return None
+    rename_pairs.extend(result.pop("rename_pairs", []))
+    status = "warning" if result.get("entities_failed") or result.get("z2m_failed") else "completed"
+    results.append(
+        {
+            "device_id": device_id,
+            "new_name": result.get("new_name") or label,
+            **_request_fields(item),
+            "status": status,
+            "result": result,
+        }
+    )
+    ctx.log("DEVICE", f"Finished {label} ({status})")
+    ctx.progress(index, total + 1, current=f"Finished {label}")
+    return session
+
+
 async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any]:
     """Rename multiple devices independently and collect per-device outcomes.
 
@@ -1793,52 +2003,28 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
     failed = 0
     rename_pairs: list[tuple[str, str]] = []
     ctx.progress(0, total + 1, current="Preparing device renames")
+    session: Optional[_RenameSession] = None
 
-    for index, item in enumerate(devices, start=1):
-        device_id = item["device_id"]
-        new_name = item.get("base_name") or device_id
-        child_ctx = _BatchDeviceRenameContext(ctx, index, total + 1, new_name)
-        ctx.log("DEVICE", f"Starting {device_id} -> {new_name}")
-        try:
-            result = await _rename_device(item, child_ctx, update_references=False)
-            rename_pairs.extend(result.pop("rename_pairs", []))
-            has_warnings = bool(result.get("entities_failed") or result.get("z2m_failed"))
-            status = "warning" if has_warnings else "completed"
-            if has_warnings:
+    try:
+        for index, item in enumerate(devices, start=1):
+            session = await _rename_batch_device(item, index, total, ctx, session, results, rename_pairs)
+            if results[-1]["status"] == "failed":
+                failed += 1
+            elif results[-1]["status"] == "warning":
                 warnings += 1
             else:
                 completed += 1
-            results.append(
-                {
-                    "device_id": device_id,
-                    "new_name": result.get("new_name") or new_name,
-                    **_request_fields(item),
-                    "status": status,
-                    "result": result,
-                }
-            )
-            ctx.log("DEVICE", f"Finished {new_name} ({status})")
-        except Exception as error:  # noqa: BLE001 - the remaining devices must continue
-            failed += 1
-            logger.exception("Batch rename failed for device %s", device_id)
-            results.append(
-                {
-                    "device_id": device_id,
-                    "new_name": new_name,
-                    **_request_fields(item),
-                    "status": "failed",
-                    "error": str(error),
-                }
-            )
-            ctx.log("ERROR", f"{new_name}: {error}")
-        ctx.progress(index, total + 1, current=f"Finished {new_name}")
+    finally:
+        if session is not None:
+            await session.close()
 
     ctx.progress(total, total + 1, current="Updating references")
+    rename_pairs = _pending_renames(ctx, rename_pairs)
     try:
         references = await _update_batch_references(rename_pairs, ctx)
     except Exception as error:  # noqa: BLE001 - the device renames already happened
         logger.exception("Reference update failed for device batch")
-        detail = f"References to the renamed entities were not updated: {error}"
+        detail = f"References to the renamed entities were not updated: {error}. They are retried at the next start."
         references = {
             "dependencies_updated": 0,
             "dependency_errors": [{"error": str(error)}],
@@ -1868,8 +2054,78 @@ async def rename_devices_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any
     }
 
 
-renamer_state["worker"].register("rename_device", rename_device_handler)
-renamer_state["worker"].register("rename_devices", rename_devices_handler)
+def _finishing_references(handler: Any) -> Any:
+    """Wrap a rename handler: on an error, still rewrite references of changed IDs.
+
+    Entities HA already renamed keep their new IDs whatever fails later, so
+    their references are updated before the error is reported. If that fails
+    too, the job keeps its record and the next start retries it.
+    """
+
+    async def wrapped(job: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        try:
+            return await handler(job, ctx)
+        except Exception as error:
+            rename_pairs = _pending_renames(ctx, [])
+            if not rename_pairs:
+                raise
+            ctx.log("ERROR", f"{error}; updating references of {len(rename_pairs)} renamed entities")
+            try:
+                await _update_batch_references(rename_pairs, ctx)
+            except Exception as reference_error:  # noqa: BLE001 - report the original error
+                logger.exception("Reference update after a failed job failed")
+                raise RuntimeError(
+                    f"{error}. References to {len(rename_pairs)} renamed entities were not updated "
+                    f"({reference_error}); they are retried at the next start."
+                ) from error
+            raise RuntimeError(f"{error}. References to {len(rename_pairs)} renamed entities were updated.") from error
+
+    return wrapped
+
+
+async def update_references_handler(job: dict[str, Any], ctx: Any) -> dict[str, Any]:
+    """Rewrite references for ID changes a job could not finish before a restart.
+
+    The changes are the job's own pending record, so a second interruption
+    leaves them for the next start again.
+    """
+    rename_pairs = _pending_renames(ctx, [])
+    ctx.progress(0, 1, current=f"Updating references of {len(rename_pairs)} renamed entities")
+    references = await _update_batch_references(rename_pairs, ctx)
+    ctx.progress(1, 1, current="Done")
+    message = f"Updated references of {len(rename_pairs)} entities renamed before a restart"
+    message += _action_summary(references["action_required"])
+    return {"success": True, "message": message, "rename_pairs": rename_pairs, **references}
+
+
+def _recover_pending_references() -> None:
+    """Queue a reference update for every finished job that left ID changes behind.
+
+    Run at start, after interrupted jobs were marked failed: a restart, or a
+    job whose own last-chance reference update failed, leaves its record.
+    """
+    for job in renamer_state["job_store"].list_jobs():
+        pending = job.get(PENDING_REFERENCES) or []
+        if not pending or job.get("state") not in TERMINAL_STATES:
+            continue
+        recovery = new_job("update_references", {"interrupted_job_id": job["job_id"]}, job_id=uuid.uuid4().hex)
+        recovery[PENDING_REFERENCES] = pending
+        renamer_state["job_store"].save(recovery)
+        renamer_state["worker"].enqueue(recovery)
+        # The interrupted job hands its record over to the follow-up job.
+        job[PENDING_REFERENCES] = []
+        job["error"] = (
+            f"{job.get('error') or 'Interrupted'}. References to its {len(pending)} renamed entities "
+            f"are updated by job {recovery['job_id']}."
+        )
+        renamer_state["job_store"].save(job)
+        logger.info("Queued reference update %s for interrupted job %s", recovery["job_id"], job["job_id"])
+
+
+renamer_state["worker"].register("update_references", update_references_handler)
+renamer_state["worker"].register("execute_direct", _finishing_references(execute_direct_handler))
+renamer_state["worker"].register("rename_device", _finishing_references(rename_device_handler))
+renamer_state["worker"].register("rename_devices", _finishing_references(rename_devices_handler))
 
 
 @app.route("/api/sync_z2m_name", methods=["POST"])
@@ -2599,6 +2855,7 @@ if __name__ == "__main__":
         logger.info("Pruned %s completed jobs and %s completed swaps", removed_jobs, removed_swaps)
 
     renamer_state["worker"].reconcile_on_start()
+    _recover_pending_references()
     renamer_state["worker"].start()
 
     # Serve via Waitress (production-grade WSGI server) instead of the Werkzeug

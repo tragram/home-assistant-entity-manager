@@ -502,11 +502,12 @@ def test_batch_device_rename_continues_after_individual_failure(monkeypatch) -> 
     """A failed device is recorded without preventing later devices from running."""
     calls = []
 
-    async def fake_rename_device(payload: dict, ctx: object, update_references: bool = True) -> dict:
+    async def fake_rename_device(payload: dict, ctx: object, update_references: bool = True, session=None) -> dict:
         """Return a success, failure, and warning for three generic devices."""
         device_id = payload["device_id"]
         calls.append(device_id)
         assert update_references is False
+        assert session is not None
         if device_id == "dev2":
             raise RuntimeError("registry unavailable")
         return {
@@ -539,8 +540,21 @@ def test_batch_device_rename_continues_after_individual_failure(monkeypatch) -> 
             "action_required": [],
         }
 
+    sessions = []
+
+    class FakeSession:
+        closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def fake_open_session() -> FakeSession:
+        sessions.append(FakeSession())
+        return sessions[-1]
+
     monkeypatch.setattr(web_ui, "_rename_device", fake_rename_device)
     monkeypatch.setattr(web_ui, "_update_batch_references", fake_references)
+    monkeypatch.setattr(web_ui, "_open_rename_session", fake_open_session)
     context = RecordingContext()
     job = {
         "payload": {
@@ -562,6 +576,9 @@ def test_batch_device_rename_continues_after_individual_failure(monkeypatch) -> 
     # References are rewritten once, for every device that succeeded.
     assert reference_calls == [[("light.dev1_old", "light.dev1_new"), ("light.dev3_old", "light.dev3_new")]]
     assert all("rename_pairs" not in device.get("result", {}) for device in result["devices"])
+    # One session for dev1; the failure of dev2 replaces it for dev3. Both are closed.
+    assert len(sessions) == 2
+    assert all(session.closed for session in sessions)
 
 
 def test_device_type_prefers_control_domain_over_diagnostics() -> None:

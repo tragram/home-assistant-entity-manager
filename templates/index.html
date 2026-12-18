@@ -1827,19 +1827,68 @@
                                :value="devicePreviewBaseName !== null ? devicePreviewBaseName : selectedDeviceData?.base_name"
                                @input.debounce.250ms="updateDeviceBaseNamePreview($event.target.value)"
                                :placeholder="selectedDeviceData?.base_name"
-                               :disabled="renamingDevice || applyingEntityId || executing">
+                               :disabled="renamingDevice || applyingEntityId || executing || deviceRenameOptions.resetDeviceNames">
                     </div>
-                    <label class="flex items-start gap-2 mt-2 text-xs text-gray-600 cursor-pointer">
-                        <input type="checkbox"
-                               class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
-                               x-model="resetEntityIds"
-                               @change="schedulePlanRefresh()"
-                               :disabled="planning || renamingDevice || applyingEntityId || executing">
-                        <span>
-                            <span class="font-medium block" x-text="t('device.reset_entity_ids')">Reset all entity IDs and names</span>
-                            <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')">Recreate every entity ID and display name from the current naming templates.</span>
-                        </span>
-                    </label>
+                    <div x-show="deviceRenameOptions.resetDeviceNames" class="text-xs text-gray-500 mt-1"
+                         x-text="t('batch_rename.base_name_reset_hint')"></div>
+                    <!-- Reset options; the same block serves the device panel and the batch review. -->
+                    <div x-data="{ scope: 'device', open: false }" class="mt-2 text-xs text-gray-600">
+                        <!-- One box for the common case: entities as if just added, the device keeping the name above. -->
+                        <label class="flex items-start gap-2 cursor-pointer">
+                            <input type="checkbox"
+                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                   :checked="isFreshStart(renameOptions(scope))"
+                                   x-effect="$el.indeterminate = isFreshStartPartial(renameOptions(scope))"
+                                   @change="setFreshStart(renameOptions(scope), $event.target.checked); renameOptionsChanged(scope)"
+                                   :disabled="renameOptionsBusy(scope)">
+                            <span>
+                                <span class="font-medium block" x-text="t('batch_rename.fresh_start')">Start fresh, as if just added</span>
+                                <span class="text-gray-500" x-text="t('batch_rename.fresh_start_hint')"></span>
+                            </span>
+                        </label>
+                        <button type="button" @click="open = !open"
+                                class="mt-1 ml-6 text-gray-500 hover:text-gray-700 flex items-center gap-1">
+                            <i :class="open ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'"></i>
+                            <span x-text="t('batch_rename.choose_resets')">Choose what to reset</span>
+                        </button>
+                        <div x-show="open" class="ml-6 mt-1 pl-3 border-l space-y-2">
+                            <label class="flex items-start gap-2 cursor-pointer">
+                                <input type="checkbox"
+                                       class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                       :checked="renameOptions(scope).resetEntityNames"
+                                       @change="renameOptions(scope).resetEntityNames = $event.target.checked; renameOptionsChanged(scope)"
+                                       :disabled="renameOptionsBusy(scope)">
+                                <span>
+                                    <span class="font-medium block" x-text="t('batch_rename.reset_entity_names')"></span>
+                                    <span class="text-gray-500" x-text="t('batch_rename.reset_entity_names_hint')"></span>
+                                </span>
+                            </label>
+                            <!-- Removing entity names rebuilds the IDs too, so it implies this box. -->
+                            <label class="flex items-start gap-2"
+                                   :class="renameOptions(scope).resetEntityNames ? 'opacity-60' : 'cursor-pointer'">
+                                <input type="checkbox"
+                                       class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                       :checked="renameOptions(scope).resetEntityIds || renameOptions(scope).resetEntityNames"
+                                       @change="renameOptions(scope).resetEntityIds = $event.target.checked; renameOptionsChanged(scope)"
+                                       :disabled="renameOptionsBusy(scope) || renameOptions(scope).resetEntityNames">
+                                <span>
+                                    <span class="font-medium block" x-text="t('device.reset_entity_ids')"></span>
+                                    <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')"></span>
+                                </span>
+                            </label>
+                            <label class="flex items-start gap-2 cursor-pointer">
+                                <input type="checkbox"
+                                       class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                       :checked="renameOptions(scope).resetDeviceNames"
+                                       @change="renameOptions(scope).resetDeviceNames = $event.target.checked; renameOptionsChanged(scope)"
+                                       :disabled="renameOptionsBusy(scope)">
+                                <span>
+                                    <span class="font-medium block" x-text="t('batch_rename.reset_device_names')"></span>
+                                    <span class="text-gray-500" x-text="t('batch_rename.reset_device_names_hint')"></span>
+                                </span>
+                            </label>
+                        </div>
+                    </div>
                     <!-- Z2M-Namens-Drift: Z2M-friendly_name weicht vom HA-Namen ab -->
                     <div x-show="selectedDeviceData?.z2m_drift" class="mt-2 p-2 rounded-lg bg-amber-50 border border-amber-200">
                         <div class="flex items-center justify-between gap-2">
@@ -2314,60 +2363,63 @@
                         </button>
                     </div>
 
-                    <!-- One box for the common case: a clean state, as if the devices were just added. -->
-                    <label class="flex items-start gap-2 mt-3 text-xs text-gray-600 cursor-pointer">
-                        <input type="checkbox"
-                               class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
-                               :checked="batchFreshStart"
-                               x-effect="$el.indeterminate = batchFreshStartPartial"
-                               @change="setBatchFreshStart($event.target.checked)"
-                               :disabled="batchRename.submitting">
-                        <span>
-                            <span class="font-medium block" x-text="t('batch_rename.fresh_start')">Start fresh, as if the devices were just added</span>
-                            <span class="text-gray-500" x-text="t('batch_rename.fresh_start_hint')"></span>
-                        </span>
-                    </label>
-                    <button @click="batchRename.showResetOptions = !batchRename.showResetOptions"
-                            class="mt-1 ml-6 text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1">
-                        <i :class="batchRename.showResetOptions ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'"></i>
-                        <span x-text="t('batch_rename.choose_resets')">Choose what to reset</span>
-                    </button>
-                    <div x-show="batchRename.showResetOptions" class="ml-6 mt-1 pl-3 border-l space-y-2">
-                        <label class="flex items-start gap-2 text-xs text-gray-600 cursor-pointer">
+                    <!-- Reset options; the same block serves the device panel and the batch review. -->
+                    <div x-data="{ scope: 'batch', open: false }" class="mt-3 text-xs text-gray-600">
+                        <!-- One box for the common case: entities as if just added, the device keeping the name above. -->
+                        <label class="flex items-start gap-2 cursor-pointer">
                             <input type="checkbox"
                                    class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
-                                   x-model="batchRename.resetDeviceNames"
-                                   @change="refreshBatchRenamePreviews()"
-                                   :disabled="batchRename.submitting">
+                                   :checked="isFreshStart(renameOptions(scope))"
+                                   x-effect="$el.indeterminate = isFreshStartPartial(renameOptions(scope))"
+                                   @change="setFreshStart(renameOptions(scope), $event.target.checked); renameOptionsChanged(scope)"
+                                   :disabled="renameOptionsBusy(scope)">
                             <span>
-                                <span class="font-medium block" x-text="t('batch_rename.reset_device_names')"></span>
-                                <span class="text-gray-500" x-text="t('batch_rename.reset_device_names_hint')"></span>
+                                <span class="font-medium block" x-text="t('batch_rename.fresh_start')">Start fresh, as if just added</span>
+                                <span class="text-gray-500" x-text="t('batch_rename.fresh_start_hint')"></span>
                             </span>
                         </label>
-                        <label class="flex items-start gap-2 text-xs text-gray-600 cursor-pointer">
-                            <input type="checkbox"
-                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
-                                   x-model="batchRename.resetEntityNames"
-                                   @change="refreshBatchRenamePreviews()"
-                                   :disabled="batchRename.submitting">
-                            <span>
-                                <span class="font-medium block" x-text="t('batch_rename.reset_entity_names')"></span>
-                                <span class="text-gray-500" x-text="t('batch_rename.reset_entity_names_hint')"></span>
-                            </span>
-                        </label>
-                        <!-- Removing entity names rebuilds the IDs too, so it implies this box. -->
-                        <label class="flex items-start gap-2 text-xs text-gray-600"
-                               :class="batchRename.resetEntityNames ? 'opacity-60' : 'cursor-pointer'">
-                            <input type="checkbox"
-                                   class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
-                                   :checked="batchRename.resetEntityIds || batchRename.resetEntityNames"
-                                   @change="batchRename.resetEntityIds = $event.target.checked; refreshBatchRenamePreviews()"
-                                   :disabled="batchRename.submitting || batchRename.resetEntityNames">
-                            <span>
-                                <span class="font-medium block" x-text="t('device.reset_entity_ids')"></span>
-                                <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')"></span>
-                            </span>
-                        </label>
+                        <button type="button" @click="open = !open"
+                                class="mt-1 ml-6 text-gray-500 hover:text-gray-700 flex items-center gap-1">
+                            <i :class="open ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'"></i>
+                            <span x-text="t('batch_rename.choose_resets')">Choose what to reset</span>
+                        </button>
+                        <div x-show="open" class="ml-6 mt-1 pl-3 border-l space-y-2">
+                            <label class="flex items-start gap-2 cursor-pointer">
+                                <input type="checkbox"
+                                       class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                       :checked="renameOptions(scope).resetEntityNames"
+                                       @change="renameOptions(scope).resetEntityNames = $event.target.checked; renameOptionsChanged(scope)"
+                                       :disabled="renameOptionsBusy(scope)">
+                                <span>
+                                    <span class="font-medium block" x-text="t('batch_rename.reset_entity_names')"></span>
+                                    <span class="text-gray-500" x-text="t('batch_rename.reset_entity_names_hint')"></span>
+                                </span>
+                            </label>
+                            <!-- Removing entity names rebuilds the IDs too, so it implies this box. -->
+                            <label class="flex items-start gap-2"
+                                   :class="renameOptions(scope).resetEntityNames ? 'opacity-60' : 'cursor-pointer'">
+                                <input type="checkbox"
+                                       class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                       :checked="renameOptions(scope).resetEntityIds || renameOptions(scope).resetEntityNames"
+                                       @change="renameOptions(scope).resetEntityIds = $event.target.checked; renameOptionsChanged(scope)"
+                                       :disabled="renameOptionsBusy(scope) || renameOptions(scope).resetEntityNames">
+                                <span>
+                                    <span class="font-medium block" x-text="t('device.reset_entity_ids')"></span>
+                                    <span class="text-gray-500" x-text="t('device.reset_entity_ids_hint')"></span>
+                                </span>
+                            </label>
+                            <label class="flex items-start gap-2 cursor-pointer">
+                                <input type="checkbox"
+                                       class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                       :checked="renameOptions(scope).resetDeviceNames"
+                                       @change="renameOptions(scope).resetDeviceNames = $event.target.checked; renameOptionsChanged(scope)"
+                                       :disabled="renameOptionsBusy(scope)">
+                                <span>
+                                    <span class="font-medium block" x-text="t('batch_rename.reset_device_names')"></span>
+                                    <span class="text-gray-500" x-text="t('batch_rename.reset_device_names_hint')"></span>
+                                </span>
+                            </label>
+                        </div>
                     </div>
                 </div>
 
@@ -2650,7 +2702,7 @@
                             <i class="ri-subtract-line mr-1"></i>
                             <span x-text="t('jobs.run_in_background')">Run in background</span>
                         </button>
-                        <button x-show="isJobTerminal(jobPanel.job) && jobPanel.kind === 'rename_devices' && jobPanel.job?.result?.failed"
+                        <button x-show="isJobTerminal(jobPanel.job) && jobPanel.kind === 'rename_devices' && (jobPanel.job?.result?.failed || jobPanel.job?.result?.warnings)"
                                 @click="retryFailedBatchDevices(jobPanel.job)"
                                 class="btn btn-ghost">
                             <i class="ri-refresh-line mr-1"></i>
@@ -3053,7 +3105,8 @@
                     {id: 'integration', labelKey: 'categories.integrations', icon: 'ri-plug-line'}
                 ],
                 devicePreviewBaseName: null,  // Temporary preview while editing device name
-                resetEntityIds: false,
+                // Reset options of the selected device; the batch review keeps its own.
+                deviceRenameOptions: {resetEntityIds: false, resetDeviceNames: false, resetEntityNames: false},
                 planning: false,  // a plan refresh is pending
                 renamingDevice: false,  // Loading state for device rename
                 syncingZ2m: false,  // Loading state for Z2M name sync
@@ -3069,7 +3122,6 @@
                     resetEntityIds: false,
                     resetDeviceNames: false,
                     resetEntityNames: false,
-                    showResetOptions: false,  // the individual reset options are expanded
                     hideUnchanged: true,      // collapse reviewed devices without changes
                     pendingEdit: false,       // a typed name waits for its preview
                     previewing: false,
@@ -4300,7 +4352,7 @@
                     this.selectedDeviceData = null;
                     this.devicePlan = null;
                     this.devicePreviewBaseName = null;  // Clear preview when switching areas
-                    this.resetEntityIds = false;
+                    this.clearDeviceRenameOptions();
                     this.deviceFilter = '';  // Reset device filter
                     this.saveState();
 
@@ -4316,7 +4368,7 @@
                     this.selectedDeviceData = device;
                     this.devicePlan = null;
                     this.devicePreviewBaseName = null;  // Clear preview when switching devices
-                    this.resetEntityIds = false;
+                    this.clearDeviceRenameOptions();
                     this.saveState();
 
                     // Mobile: Navigate to entities
@@ -4476,22 +4528,58 @@
                     await this.refreshBatchRenamePreviews();
                 },
 
-                // "Start fresh" is all three resets at once: the devices look as if just added.
-                get batchFreshStart() {
-                    const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
-                    return resetDeviceNames && resetEntityNames && resetEntityIds;
+                // Reset options, shared by the device panel ('device') and the batch review ('batch').
+                renameOptions(scope) {
+                    return scope === 'batch' ? this.batchRename : this.deviceRenameOptions;
                 },
 
-                get batchFreshStartPartial() {
-                    const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
-                    return !this.batchFreshStart && (resetDeviceNames || resetEntityNames || resetEntityIds);
+                renameOptionsBusy(scope) {
+                    return scope === 'batch'
+                        ? this.batchRename.submitting
+                        : !!(this.planning || this.renamingDevice || this.applyingEntityId || this.executing);
                 },
 
-                setBatchFreshStart(enabled) {
-                    this.batchRename.resetEntityIds = enabled;
-                    this.batchRename.resetDeviceNames = enabled;
-                    this.batchRename.resetEntityNames = enabled;
-                    this.refreshBatchRenamePreviews();
+                renameOptionsChanged(scope) {
+                    if (scope === 'batch') this.refreshBatchRenamePreviews();
+                    else this.schedulePlanRefresh();
+                },
+
+                // "Start fresh": the entities as if the device were just added. The
+                // device keeps the name typed for it; resetting that is separate.
+                isFreshStart(options) {
+                    return options.resetEntityNames && options.resetEntityIds;
+                },
+
+                isFreshStartPartial(options) {
+                    return !this.isFreshStart(options) && (options.resetEntityNames || options.resetEntityIds);
+                },
+
+                setFreshStart(options, enabled) {
+                    options.resetEntityIds = enabled;
+                    options.resetEntityNames = enabled;
+                },
+
+                clearDeviceRenameOptions() {
+                    this.deviceRenameOptions = {resetEntityIds: false, resetDeviceNames: false, resetEntityNames: false};
+                },
+
+                // What the user approved in a preview: the job refuses a plan that differs.
+                expectedPlan(newName, plannedEntities) {
+                    return {
+                        new_name: newName,
+                        entity_ids: Object.fromEntries((plannedEntities || [])
+                            .filter(entity => entity.new_id !== entity.old_id)
+                            .map(entity => [entity.old_id, entity.new_id]))
+                    };
+                },
+
+                // The reset flags a device-rename request sends.
+                renameOptionFlags(options) {
+                    return {
+                        reset_entity_ids: options.resetEntityIds,
+                        reset_device_name: options.resetDeviceNames,
+                        reset_entity_names: options.resetEntityNames
+                    };
                 },
 
                 isBatchRowHidden(row) {
@@ -4550,7 +4638,6 @@
                     this.batchRename.error = '';
                     try {
                         const sourceRows = this.batchRename.rows;
-                        const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.batchRename;
                         // The backend plans with the same code the rename job
                         // runs, so the preview lists exactly what will change,
                         // including helpers and learned suffix translations.
@@ -4561,9 +4648,7 @@
                                 devices: sourceRows.map(row => ({
                                     device_id: row.device_id,
                                     base_name: row.base_name.trim(),
-                                    reset_entity_ids: resetEntityIds,
-                                    reset_device_name: resetDeviceNames,
-                                    reset_entity_names: resetEntityNames
+                                    ...this.renameOptionFlags(this.batchRename)
                                 }))
                             })
                         });
@@ -4671,9 +4756,8 @@
                                 devices: this.batchRenameReadyRows.map(row => ({
                                     device_id: row.device_id,
                                     base_name: row.base_name.trim(),
-                                    reset_entity_ids: this.batchRename.resetEntityIds,
-                                    reset_device_name: this.batchRename.resetDeviceNames,
-                                    reset_entity_names: this.batchRename.resetEntityNames
+                                    ...this.renameOptionFlags(this.batchRename),
+                                    expected: this.expectedPlan(row.new_name, row.planned_entities)
                                 }))
                             })
                         });
@@ -4713,7 +4797,7 @@
 
                 async retryFailedBatchDevices(job) {
                     const devices = (job?.result?.devices || [])
-                        .filter(device => device.status === 'failed')
+                        .filter(device => device.status === 'failed' || device.status === 'warning')
                         .map(device => ({
                             device_id: device.device_id,
                             ...(typeof device.base_name === 'string' ? {base_name: device.base_name} : {}),
@@ -4750,7 +4834,7 @@
                     this.selectedDeviceData = null;
                     this.devicePlan = null;
                     this.devicePreviewBaseName = null;  // Clear preview when switching devices
-                    this.resetEntityIds = false;
+                    this.clearDeviceRenameOptions();
                     this.saveState();
 
                     if (virtualDeviceId === '__broken_refs__') {
@@ -4823,7 +4907,9 @@
                 get deviceEditActive() {
                     const device = this.selectedDeviceData;
                     if (!device || this.isVirtualDevice(this.selectedDevice)) return false;
-                    return this.resetEntityIds || this.deviceBaseNameInput() !== (device.base_name || '');
+                    const {resetEntityIds, resetDeviceNames, resetEntityNames} = this.deviceRenameOptions;
+                    return resetEntityIds || resetDeviceNames || resetEntityNames ||
+                        this.deviceBaseNameInput() !== (device.base_name || '');
                 },
 
                 // The suffix the user typed for an entity, or null if none.
@@ -4888,7 +4974,7 @@
                                 devices: [{
                                     device_id: deviceId,
                                     base_name: this.deviceBaseNameInput(),
-                                    reset_entity_ids: this.resetEntityIds,
+                                    ...this.renameOptionFlags(this.deviceRenameOptions),
                                     ...(Object.keys(entitySuffixes).length ? {entity_suffixes: entitySuffixes} : {})
                                 }]
                             });
@@ -5322,7 +5408,19 @@
                     try {
                         const data = await fetch('api/jobs').then(r => r.json()).catch(() => ({ jobs: [] }));
                         const running = (data.jobs || []).find(j => !this.isJobTerminal(j));
-                        if (!running) return;
+                        if (!running) {
+                            // A reference update after a restart may have finished before
+                            // this page opened: show its outcome once.
+                            const recovered = (data.jobs || []).find(j =>
+                                j.type === 'update_references' && !this.jobSeen(j.job_id));
+                            if (recovered) {
+                                this.startJob('api/jobs/' + recovered.job_id, recovered, {
+                                    kind: 'update_references', titleKey: 'jobs.update_references',
+                                    onDone: (job) => this.onReferencesRecovered(job)
+                                });
+                            }
+                            return;
+                        }
                         // A device swap runs via a generic wrapper job, but its progress
                         // and modal live in swap_store (api/swap/<id>). Re-attach to the
                         // real swap modal and poll it, instead of the empty generic panel.
@@ -5347,6 +5445,30 @@
                     } catch (e) { /* ignore */ }
                 },
 
+                jobSeen(jobId) {
+                    try {
+                        return JSON.parse(localStorage.getItem('seenJobs') || '[]').includes(jobId);
+                    } catch (e) {
+                        return false;
+                    }
+                },
+
+                // A reference update queued at start for a job a restart interrupted.
+                onReferencesRecovered(job) {
+                    this.markJobSeen(job);
+                    if (!this.jobFailed(job) && !this.jobActionItems(job).length) {
+                        this.showMessage(job.result?.message || this.t('jobs.update_references'), 'success', true);
+                    }
+                },
+
+                markJobSeen(job) {
+                    if (!job?.job_id) return;
+                    try {
+                        const seen = JSON.parse(localStorage.getItem('seenJobs') || '[]');
+                        localStorage.setItem('seenJobs', JSON.stringify([...seen, job.job_id].slice(-50)));
+                    } catch (e) { /* storage unavailable */ }
+                },
+
                 // Reconstruct a reconnected job's title + completion handler from its type.
                 jobKindMeta(type) {
                     if (type === 'rename_device') {
@@ -5361,6 +5483,9 @@
                     if (type === 'enable_all') {
                         return { titleKey: 'jobs.enabling', onDone: (job) => this.onEnableAllDone(job) };
                     }
+                    if (type === 'update_references') {
+                        return { titleKey: 'jobs.update_references', onDone: (job) => this.onReferencesRecovered(job) };
+                    }
                     return { titleKey: 'jobs.working', onDone: null };
                 },
 
@@ -5372,7 +5497,7 @@
                         this.showMessage(r.message || 'Device renamed', hasWarnings ? 'error' : 'success', true);
                     }
                     this.devicePreviewBaseName = null;
-                    this.resetEntityIds = false;
+                    this.clearDeviceRenameOptions();
                     this.discardEntityEdits();
                     await this.loadHierarchy();
                     const id = deviceId || this.selectedDevice;
@@ -5387,7 +5512,7 @@
                 async applyDeviceRename() {
                     if (!this.selectedDevice || this.isVirtualDevice(this.selectedDevice) || this.renamingDevice) return;
                     const baseName = this.deviceBaseNameInput();
-                    if (!baseName) {
+                    if (!baseName && !this.deviceRenameOptions.resetDeviceNames) {
                         this.showMessage(this.t('batch_rename.empty_name'), 'error');
                         return;
                     }
@@ -5406,7 +5531,10 @@
                             body: JSON.stringify({
                                 device_id: this.selectedDevice,
                                 base_name: baseName,
-                                reset_entity_ids: this.resetEntityIds,
+                                ...this.renameOptionFlags(this.deviceRenameOptions),
+                                ...(this.devicePlan && !this.planning
+                                    ? {expected: this.expectedPlan(this.devicePlan.new_name, Object.values(this.devicePlan.entities))}
+                                    : {}),
                                 ...(Object.keys(entitySuffixes).length ? {entity_suffixes: entitySuffixes} : {})
                             })
                         });

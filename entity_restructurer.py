@@ -23,6 +23,29 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
+# Domains whose entity can be the device itself (its main entity), as opposed
+# to a feature of it such as a firmware update, a button or a sensor reading.
+MAIN_ENTITY_DOMAINS = frozenset(
+    {
+        "alarm_control_panel",
+        "camera",
+        "climate",
+        "cover",
+        "fan",
+        "humidifier",
+        "lawn_mower",
+        "light",
+        "lock",
+        "media_player",
+        "siren",
+        "switch",
+        "vacuum",
+        "valve",
+        "water_heater",
+    }
+)
+
+
 class EntityRestructurer:
     """
     Restructures Home Assistant entity names based on hierarchy.
@@ -455,11 +478,15 @@ class EntityRestructurer:
         full name stored by an earlier rename) leave ``light`` once the device
         is stripped: on the device's only light that is its main entity, which
         has no name of its own. Several entities of the domain keep it, as it
-        may tell channels apart. Sensors keep it, like the type name they are
-        given when they have no name at all.
+        may tell channels apart. Only domains that are what a device *is* can
+        hold its main entity: an ``Update`` (firmware) or ``Button`` entity
+        names a feature of the device, and so does any config or diagnostic
+        entity.
         """
         domain = context["domain"]
-        if not suffix or not context["device_id"] or domain in ("sensor", "binary_sensor"):
+        if not suffix or not context["device_id"] or domain not in MAIN_ENTITY_DOMAINS:
+            return False
+        if self.entities.get(entity_id, {}).get("entity_category"):
             return False
         names = {domain, domain.replace("_", " ")}
         if self.type_mappings:
@@ -504,6 +531,10 @@ class EntityRestructurer:
                 override = self.naming_overrides.get_entity_override(registry_id) if registry_id else None
                 user_name = (override or {}).get("name") or None
 
+        if user_name == "" and registry.get("name") == "":
+            # An empty registry name is HA's explicit "main entity of the
+            # device": it has no suffix, not even one derived from its type.
+            return "", False
         if user_name is not None:
             stripped = self.strip_entity_hierarchy(user_name, hierarchy)
             # A user name that is all hierarchy ("Area Device"), or the device

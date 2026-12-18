@@ -32,7 +32,7 @@ from pathlib import Path
 import queue
 import threading
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from atomic_json import write_json_atomic
 
@@ -160,6 +160,10 @@ class JobStore:
 # --------------------------------------------------------------------------- #
 
 
+# Job key of entity ID changes whose references were not rewritten yet.
+PENDING_REFERENCES = "pending_references"
+
+
 def new_job(job_type: str, payload: Dict[str, Any], *, job_id: str) -> Dict[str, Any]:
     """Build a fresh generic job dict in the ``queued`` state.
 
@@ -221,6 +225,27 @@ class JobContext:
         self.job["updated"] = iso_now()
         self.store.save(self.job)
 
+    def record_rename(self, old_entity_id: str, new_entity_id: str) -> None:
+        """Persist an entity ID change whose references are not rewritten yet.
+
+        Saved at once, so a job interrupted before its reference update (a
+        restart, a crash, a failing device) still knows which IDs changed.
+        """
+        self.job.setdefault(PENDING_REFERENCES, []).append([old_entity_id, new_entity_id])
+        self.job["updated"] = iso_now()
+        self.store.save(self.job)
+
+    def pending_renames(self) -> List[Tuple[str, str]]:
+        """Return the recorded ID changes whose references still need rewriting."""
+        return [(old, new) for old, new in self.job.get(PENDING_REFERENCES, [])]
+
+    def clear_pending_renames(self) -> None:
+        """Forget the recorded ID changes once their references were rewritten."""
+        if self.job.get(PENDING_REFERENCES):
+            self.job[PENDING_REFERENCES] = []
+            self.job["updated"] = iso_now()
+            self.store.save(self.job)
+
 
 # --------------------------------------------------------------------------- #
 # Worker
@@ -265,7 +290,7 @@ class JobWorker:
         """Queue an already-persisted job for execution."""
         self.queue.put(job["job_id"])
 
-    def reconcile_on_start(self) -> None:
+    def reconcile_on_start(self) -> List[Dict[str, Any]]:
         """Fail jobs left ``queued``/``running`` by a previous process.
 
         Generic jobs (device rename, batch execute, enable-all) are not safely
@@ -273,14 +298,20 @@ class JobWorker:
         clear reason instead of showing an eternal spinner after a restart. Swap
         jobs live in their own store and stay resumable; this only touches this
         worker's store.
+
+        Returns the interrupted jobs, so the caller can finish what must not
+        be lost, such as references to entity IDs the job already changed.
         """
+        interrupted = []
         for job in self.store.list_jobs():
             if job.get("state") in (STATE_QUEUED, STATE_RUNNING):
                 job["state"] = STATE_FAILED
                 job["error"] = "Interrupted by restart"
                 job["updated"] = iso_now()
                 self.store.save(job)
+                interrupted.append(job)
                 logger.info("Reconciled interrupted job %s -> failed", job.get("job_id"))
+        return interrupted
 
     def _run(self) -> None:
         """Worker thread main loop: own an asyncio loop and drain the queue."""

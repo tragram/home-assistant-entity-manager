@@ -223,16 +223,16 @@
     "status_completed": "Terminé",
     "status_warning": "Avertissement",
     "status_failed": "Échec",
-    "reset_device_names": "Noms d’appareil : utiliser celui de l’intégration",
-    "reset_device_names_hint": "Supprime les noms d’appareil définis dans Home Assistant. Les noms de base ci-dessous ne sont pas utilisés.",
+    "reset_device_names": "Nom de l’appareil : utiliser celui de l’intégration",
+    "reset_device_names_hint": "Supprime le nom d’appareil défini dans Home Assistant au lieu d’utiliser le champ de nom.",
     "reset_entity_names": "Noms d’entité : utiliser ceux de l’intégration",
     "reset_entity_names_hint": "Supprime les noms d’entité que vous avez définis et ignore les traductions apprises. Les ID d’entité sont aussi recréés.",
     "select_needing_rename": "Sélectionner tous ceux à renommer",
     "select_needing_rename_hint": "Sélectionner tous les appareils de la maison à renommer, toutes catégories confondues",
     "none_need_rename": "Aucun appareil à renommer",
     "discard_confirm": "Abandonner les noms d’appareil saisis ? ({count} modifiés)",
-    "fresh_start": "Repartir de zéro, comme si les appareils venaient d’être ajoutés",
-    "fresh_start_hint": "Supprime les noms d’appareil et d’entité que vous avez définis et recrée tous les ID d’entité à partir des noms de l’intégration et de vos modèles.",
+    "fresh_start": "Repartir de zéro, comme juste ajouté",
+    "fresh_start_hint": "Supprime les noms d’entité que vous avez définis et recrée tous les ID d’entité à partir des noms de l’intégration et de vos modèles. L’appareil reçoit le nom du champ de nom.",
     "choose_resets": "Choisir ce qui est réinitialisé",
     "base_name_reset_hint": "Utilise le nom d’appareil de l’intégration tant que les noms d’appareil sont réinitialisés.",
     "unchanged_hidden": "Masqués, sans changement : {count}",
@@ -435,6 +435,7 @@
     "action_kind_group": "Groupe",
     "action_kind_dashboard": "Tableau de bord",
     "action_kind_error": "Non vérifié",
-    "run_in_background": "Exécuter en arrière-plan"
+    "run_in_background": "Exécuter en arrière-plan",
+    "update_references": "Mise à jour des références après un redémarrage"
   }
 }

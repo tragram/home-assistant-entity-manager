@@ -248,6 +248,50 @@ def test_device_name_plus_domain_is_main_entity(restructurer, registry_name, ori
     )
 
 
+@pytest.mark.parametrize("has_entity_name", [True, False])
+def test_feature_entity_named_like_its_domain_keeps_its_name(restructurer, has_entity_name):
+    """A firmware ``Update`` entity is a feature of the device, not its main entity."""
+    restructurer.naming_templates.apply_preset("home_assistant")
+    restructurer.entities = {
+        "update.controller_update": {
+            "id": "registry-update",
+            "entity_id": "update.controller_update",
+            "device_id": "device-1",
+            "name": None,
+            "original_name": "Update",
+            "original_device_class": "firmware",
+            "entity_category": "config",
+            "has_entity_name": has_entity_name,
+        }
+    }
+
+    assert restructurer.generate_new_entity_id("update.controller_update", {}) == (
+        "update.living_room_controller_update",
+        "Update",
+    )
+
+
+@pytest.mark.parametrize("has_entity_name", [True, False])
+def test_explicit_empty_name_is_main_entity_without_type_suffix(restructurer, has_entity_name):
+    """``name: ""`` marks the main entity: no ``_window`` from its device class."""
+    restructurer.naming_templates.apply_preset("home_assistant")
+    restructurer.entities = {
+        "binary_sensor.living_room_controller": {
+            "id": "registry-window",
+            "entity_id": "binary_sensor.living_room_controller",
+            "device_id": "device-1",
+            "name": "",
+            "original_name": None,
+            "original_device_class": "window",
+            "has_entity_name": has_entity_name,
+        }
+    }
+
+    assert restructurer.generate_new_entity_id(
+        "binary_sensor.living_room_controller", {"attributes": {"device_class": "window"}}
+    ) == ("binary_sensor.living_room_controller", "")
+
+
 def test_domain_name_is_kept_among_several_entities_of_the_domain(restructurer):
     restructurer.naming_templates.apply_preset("home_assistant")
     restructurer.entities = {
