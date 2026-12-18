@@ -21,6 +21,7 @@ from access_control import authorize_direct_api
 from api_token_store import ApiTokenStore
 from bridge_adapters import build_bridge
 from dependency_updater import DependencyUpdater
+from deviations import DeviationStore
 from device_registry import DeviceRegistry
 import device_swap
 from device_swap import SwapExecutor, SwapJobStore, propose_mapping
@@ -43,6 +44,7 @@ from rename_planner import (
     EntityPlan,
     RenameOptions,
     capture_suffixes,
+    current_device_name,
     device_entity_scope,
     effective_registry_name,
     plan_device,
@@ -146,6 +148,7 @@ renamer_state = {
     "states_by_id": {},
     "naming_overrides": NamingOverrides(os.path.join(DATA_DIR, "naming_overrides.json")),
     "naming_templates": NamingTemplates(os.path.join(DATA_DIR, "naming_templates.json")),
+    "deviations": DeviationStore(os.path.join(DATA_DIR, "deviations.json")),
     "type_mappings": TypeMappings(user_mappings_path=os.path.join(DATA_DIR, "user_type_mappings.json")),
     "swap_store": SwapJobStore(os.path.join(DATA_DIR, "device_swaps")),
     "rename_log": RenameLog(os.path.join(DATA_DIR, "rename_log.jsonl")),
@@ -301,6 +304,7 @@ async def init_client() -> HomeAssistantClient:
             renamer_state["naming_overrides"],
             type_mappings=renamer_state["type_mappings"],
             naming_templates=renamer_state["naming_templates"],
+            deviations=renamer_state["deviations"],
         )
     return renamer_state["client"]
 
@@ -1103,6 +1107,248 @@ def rename_log_lookup():
     return jsonify(rename_log.search(entity_id))
 
 
+# === Deliberate deviations ===
+# Names the user keeps although the templates suggest others. Entities are
+# stored by registry ID, so a mark survives renames; devices and their
+# Zigbee2MQTT names by device ID.
+
+_DEVIATION_KINDS = {"entity": "entities", "device": "devices", "z2m": "z2m"}
+MAX_DEVIATION_BATCH = 500
+
+
+async def _registry_snapshot() -> EntityRestructurer:
+    """Return the registry snapshot, loading it if nothing was loaded yet."""
+    restructurer = renamer_state["restructurer"]
+    if restructurer is None or not (restructurer.entities or restructurer.devices):
+        await load_areas_and_entities()
+    return renamer_state["restructurer"]
+
+
+def _entity_deviation_rows(
+    restructurer: Optional[EntityRestructurer], stored: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Describe marked entities; ``stale`` when gone or the templates now agree."""
+    registry = restructurer.entities if restructurer else {}
+    entity_ids = {info.get("id"): entity_id for entity_id, info in registry.items()}
+    present = [entity_ids[key] for key in stored if key in entity_ids]
+    plans = {}
+    if present:
+        states_by_id = renamer_state["states_by_id"]
+        captured = capture_suffixes(restructurer, present, states_by_id)
+        plans = {
+            plan.old_id: plan
+            for plan in plan_entities(restructurer, present, states_by_id, captured, mappings=_suffix_mappings())
+        }
+    rows = []
+    for registry_id, entry in stored.items():
+        entity_id = entity_ids.get(registry_id)
+        info = restructurer.entities.get(entity_id, {}) if entity_id else {}
+        plan = plans.get(entity_id)
+        rows.append(
+            {
+                "id": registry_id,
+                "entity_id": entity_id or entry.get("entity_id"),
+                "name": effective_registry_name(info) if info else entry.get("name"),
+                "template_name": plan.template_name if plan else None,
+                "template_id": plan.template_id if plan else None,
+                "missing": restructurer is not None and entity_id is None,
+                "stale": restructurer is not None and (entity_id is None or not (plan and plan.deviation)),
+            }
+        )
+    return rows
+
+
+def _device_deviation_rows(
+    restructurer: Optional[EntityRestructurer], stored: dict[str, Any]
+) -> list[dict[str, Any]]:
+    rows = []
+    for device_id, entry in stored.items():
+        device = restructurer.devices.get(device_id) if restructurer else None
+        name = current_device_name(device) if device else entry.get("name")
+        template = (
+            restructurer.generate_device_name(device_id, restructurer.device_base_name(device_id)) if device else None
+        )
+        rows.append(
+            {
+                "id": device_id,
+                "name": name,
+                "template_name": template,
+                "missing": restructurer is not None and device is None,
+                "stale": restructurer is not None and (device is None or template == name),
+            }
+        )
+    return rows
+
+
+def _z2m_deviation_rows(
+    restructurer: Optional[EntityRestructurer], stored: dict[str, Any], z2m_names: dict[str, str]
+) -> list[dict[str, Any]]:
+    rows = []
+    for device_id, entry in stored.items():
+        device = restructurer.devices.get(device_id) if restructurer else None
+        ieee = extract_z2m_ieee(device) if device else None
+        current = z2m_names.get(ieee) if ieee else None
+        expected = (
+            restructurer.generate_integration_device_name(device_id, current_device_name(device)) if device else None
+        )
+        rows.append(
+            {
+                "id": device_id,
+                "name": current or entry.get("name"),
+                "device_name": current_device_name(device) if device else None,
+                "template_name": expected,
+                "missing": restructurer is not None and not ieee,
+                # Without Zigbee2MQTT names nothing can be compared.
+                "stale": restructurer is not None and (not ieee or (current is not None and current == expected)),
+            }
+        )
+    return rows
+
+
+@app.route("/api/deviations", methods=["GET"])
+def list_deviations() -> Any:
+    """List every deviation with the current name of what it marks.
+
+    ``stale`` marks entries that no longer matter: what they mark is gone,
+    or the templates now give the name it has anyway.
+    """
+    return _run_async(_list_deviations_async())
+
+
+async def _deviation_rows() -> dict[str, list[dict[str, Any]]]:
+    try:
+        restructurer = await _registry_snapshot()
+    except Exception as error:  # noqa: BLE001 - list the stored data anyway
+        logger.warning("Could not load registry for deviations: %s", error)
+        restructurer = None
+    stored = renamer_state["deviations"].all()
+    z2m_names = await _z2m_names() if stored["z2m"] else {}
+    rows = {
+        "entities": _entity_deviation_rows(restructurer, stored["entities"]),
+        "devices": _device_deviation_rows(restructurer, stored["devices"]),
+        "z2m": _z2m_deviation_rows(restructurer, stored["z2m"], z2m_names),
+    }
+    for kind, items in rows.items():
+        for item in items:
+            entry = stored[kind].get(item["id"], {})
+            item["note"] = entry.get("note", "")
+            item["marked_at"] = entry.get("marked_at")
+        items.sort(key=lambda item: (item.get("entity_id") or item.get("name") or "").lower())
+    return rows
+
+
+async def _list_deviations_async() -> Any:
+    return jsonify(await _deviation_rows())
+
+
+@app.route("/api/deviations", methods=["POST"])
+def mark_deviation() -> Any:
+    """Mark deliberate deviations.
+
+    Body: ``entity_id`` or ``entity_ids`` (a list), ``device_id`` for a
+    device name, or ``z2m_device_id`` for a device's Zigbee2MQTT name.
+    """
+    return _run_async(_mark_deviation_async())
+
+
+async def _mark_deviation_async() -> Any:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+    store = renamer_state["deviations"]
+    try:
+        restructurer = await _registry_snapshot()
+    except Exception as error:  # noqa: BLE001 - report the failure to the UI
+        logger.exception("Could not load registry to mark a deviation")
+        return jsonify({"error": str(error)}), 502
+
+    if data.get("entity_id") is not None or data.get("entity_ids") is not None:
+        raw = data.get("entity_ids") if data.get("entity_ids") is not None else [data.get("entity_id")]
+        if not isinstance(raw, list) or not raw or len(raw) > MAX_DEVIATION_BATCH:
+            return jsonify({"error": f"entity_ids must be a list of 1-{MAX_DEVIATION_BATCH} entity IDs"}), 400
+        entries = {}
+        for value in raw:
+            entity_id = sanitize_entity_id(value)
+            info = restructurer.entities.get(entity_id) if entity_id else None
+            if not info or not info.get("id"):
+                return jsonify({"error": f"Unknown entity: {value}"}), 404
+            entries[info["id"]] = {"entity_id": entity_id, "name": effective_registry_name(info)}
+        store.mark_many("entities", entries)
+        return jsonify({"success": True, "kind": "entity", "ids": list(entries)})
+
+    for field, kind in (("device_id", "devices"), ("z2m_device_id", "z2m")):
+        if data.get(field) is None:
+            continue
+        device_id = sanitize_registry_id(data.get(field))
+        device = restructurer.devices.get(device_id) if device_id else None
+        if device is None:
+            return jsonify({"error": "Unknown device"}), 404
+        if kind == "z2m":
+            ieee = extract_z2m_ieee(device)
+            if not ieee:
+                return jsonify({"error": "Not a Zigbee2MQTT device"}), 400
+            details = {"name": (await _z2m_names()).get(ieee) or current_device_name(device)}
+        else:
+            details = {"name": current_device_name(device)}
+        store.mark(kind, device_id, details)
+        return jsonify({"success": True, "kind": "z2m" if kind == "z2m" else "device", "id": device_id})
+    return jsonify({"error": "Missing entity_id, entity_ids, device_id or z2m_device_id"}), 400
+
+
+@app.route("/api/deviations", methods=["DELETE"])
+def clear_deviations() -> Any:
+    """Forget every deviation, so the templates apply to everything again."""
+    return jsonify({"success": True, "removed": renamer_state["deviations"].clear()})
+
+
+@app.route("/api/deviations/prune", methods=["POST"])
+def prune_deviations() -> Any:
+    """Forget the deviations listed as stale."""
+    return _run_async(_prune_deviations_async())
+
+
+async def _prune_deviations_async() -> Any:
+    rows = await _deviation_rows()
+    store = renamer_state["deviations"]
+    removed = sum(
+        store.unmark_many(kind, [item["id"] for item in items if item["stale"]]) for kind, items in rows.items()
+    )
+    return jsonify({"success": True, "removed": removed})
+
+
+def _deviation_target(kind: str, key: str) -> tuple[Optional[str], Optional[str]]:
+    """Return the store kind and sanitized key of a deviation URL."""
+    store_kind = _DEVIATION_KINDS.get(kind)
+    registry_id = sanitize_registry_id(key)
+    return store_kind, registry_id
+
+
+@app.route("/api/deviations/<kind>/<key>", methods=["DELETE"])
+def unmark_deviation(kind: str, key: str) -> Any:
+    """Forget one deviation; ``key`` is the entity's registry ID or the device ID."""
+    store_kind, registry_id = _deviation_target(kind, key)
+    if store_kind is None:
+        return jsonify({"error": "Unknown kind"}), 400
+    if not registry_id or not renamer_state["deviations"].unmark(store_kind, registry_id):
+        return jsonify({"error": "Not marked"}), 404
+    return jsonify({"success": True})
+
+
+@app.route("/api/deviations/<kind>/<key>", methods=["PATCH"])
+def annotate_deviation(kind: str, key: str) -> Any:
+    """Store a note saying why a name is kept (body: ``note``)."""
+    store_kind, registry_id = _deviation_target(kind, key)
+    if store_kind is None:
+        return jsonify({"error": "Unknown kind"}), 400
+    data = request.get_json(silent=True)
+    note = data.get("note") if isinstance(data, dict) else None
+    if not isinstance(note, str):
+        return jsonify({"error": "note must be a string"}), 400
+    if not registry_id or not renamer_state["deviations"].set_note(store_kind, registry_id, sanitize_string(note, 500)):
+        return jsonify({"error": "Not marked"}), 404
+    return jsonify({"success": True})
+
+
 @app.route("/api/api_token", methods=["GET"])
 def api_token_status():
     """Return whether an external API token exists (never the token itself).
@@ -1566,7 +1812,9 @@ def _z2m_rename(
         return None
     current = z2m_names[ieee]
     # After a reset without an integration name HA falls back to the model,
-    # which is never pushed to Z2M.
+    # which is never pushed to Z2M. A name kept on purpose is not synced.
+    if restructurer.deviations.has_z2m(plan.device_id):
+        return {"current_name": current, "new_name": current, "changed": False, "kept": True}
     if item.get("reset_device_name") and not device.get("name"):
         new = current
     else:
@@ -1835,7 +2083,8 @@ async def _rename_device(
         # already has it). Also without an HA rename, so a batch fixes drift.
         # After a reset without an integration name HA falls back to the
         # model, which must never be pushed to Z2M as a device name.
-        if not (request_.reset_device_name and not device_info.get("name")):
+        z2m_kept = restructurer.deviations.has_z2m(device_id)
+        if not z2m_kept and not (request_.reset_device_name and not device_info.get("name")):
             z2m_sync = await _sync_z2m_name(device_registry, device_id, plan.new_name)
         else:
             z2m_sync = {"synced": False, "supported": False, "error": None}
@@ -2251,11 +2500,17 @@ def _hierarchy_device(
     z2m_ieee = extract_z2m_ieee(device)
     z2m_current = z2m_names.get(z2m_ieee) if z2m_ieee else None
     z2m_expected = restructurer.generate_integration_device_name(device_id, name) if z2m_ieee else None
+    z2m_kept = bool(z2m_ieee) and restructurer.deviations.has_z2m(device_id)
+    template_name = restructurer.generate_device_name(device_id, base_name)
+    deviation = template_name != name and restructurer.deviations.has_device(device_id)
     return {
         "id": device_id,
         "name": name,
         "base_name": base_name,
-        "suggested_name": restructurer.generate_device_name(device_id, base_name),
+        "suggested_name": name if deviation else template_name,
+        "deviation": deviation,  # kept on purpose although the template differs
+        "deviation_marked": restructurer.deviations.has_device(device_id),
+        "template_name": template_name,
         "area_id": device.get("area_id"),
         "manufacturer": device.get("manufacturer"),
         "model": device.get("model"),
@@ -2265,7 +2520,9 @@ def _hierarchy_device(
         "is_z2m": bool(z2m_ieee),
         "z2m_current_name": z2m_current,
         "z2m_expected_name": z2m_expected,
-        "z2m_drift": bool(z2m_ieee and z2m_current is not None and z2m_current != z2m_expected),
+        # A Zigbee2MQTT name kept on purpose is not drift.
+        "z2m_drift": bool(z2m_ieee and z2m_current is not None and z2m_current != z2m_expected and not z2m_kept),
+        "z2m_kept": z2m_kept,
     }
 
 
@@ -2300,6 +2557,10 @@ def _hierarchy_entity(
         "suggested_entity_id": plan.new_id,
         "needs_rename": plan.changed,
         "id_conflict": plan.conflict,
+        "deviation": plan.deviation,  # kept on purpose although the template differs
+        "deviation_marked": restructurer.deviations.has_entity(info.get("id")),
+        "template_entity_id": plan.template_id,
+        "template_name": plan.template_name,
         "disabled_by": info.get("disabled_by"),
         "labels": info.get("labels", []),
         "platform": info.get("platform"),

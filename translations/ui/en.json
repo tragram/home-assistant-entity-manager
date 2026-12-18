@@ -14,7 +14,13 @@
     "device_types": "Device types",
     "integrations": "Integrations",
     "unknown": "Unknown",
-    "none_found": "No categories found"
+    "none_found": "No categories found",
+    "pending": "{count} pending",
+    "all_done": "All names are clean",
+    "conflicts": "{count} ID conflicts: decide by hand",
+    "orphans": "{count} orphaned entities: consider deleting",
+    "broken_refs": "{count} broken references in this area",
+    "done_group": "Done ({count})"
   },
   "filters": {
     "select_area": "Select an area...",
@@ -392,7 +398,26 @@
     "api_token_show_once": "Copy this token now — it is shown only once and cannot be retrieved later.",
     "api_token_copy": "Copy",
     "api_token_copied": "Copied!",
-    "api_token_revoke_confirm": "Revoke the current token? External tools using it will stop working."
+    "api_token_revoke_confirm": "Revoke the current token? External tools using it will stop working.",
+    "deviations": "Deliberate deviations",
+    "deviations_hint": "Names you chose to keep although the naming templates suggest otherwise. They no longer count as pending changes. Reset one or all to let the templates apply again.",
+    "deviations_kind": "Kind",
+    "deviations_name": "Name",
+    "deviations_id": "ID",
+    "deviations_device": "Device",
+    "deviations_entity": "Entity",
+    "deviations_missing": "no longer exists",
+    "deviations_reset_one": "Reset: follow the templates again",
+    "deviations_reset_all": "Reset all",
+    "deviations_reset_confirm": "Reset all deliberate deviations? Their names will show up as pending changes again.",
+    "deviations_none": "No deliberate deviations.",
+    "deviations_z2m": "Zigbee2MQTT name",
+    "deviations_note": "Note",
+    "deviations_note_placeholder": "Why is this kept? (optional)",
+    "deviations_stale": "not needed",
+    "deviations_stale_hint": "What this marks is gone, or the templates now give this name anyway",
+    "deviations_prune": "Remove unneeded ({count})",
+    "deviations_template": "Template"
   },
   "type_mappings": {
     "light": "Light",
@@ -437,5 +462,31 @@
     "action_kind_error": "Not checked",
     "run_in_background": "Run in background",
     "update_references": "Updating references after a restart"
+  },
+  "deviation": {
+    "kept": "Kept",
+    "template_would_be": "Template would give",
+    "keep_entity": "Keep as is (deliberate deviation)",
+    "unkeep_entity": "No longer keep: follow the templates again",
+    "keep_device": "Keep current name",
+    "keep_device_hint": "Mark this device name as a deliberate deviation from the template",
+    "device_kept": "Name kept on purpose",
+    "undo": "Undo",
+    "save_failed": "Could not save deviation",
+    "keep_rest": "Keep the rest",
+    "keep_rest_hint": "Keep every remaining pending entity of this list as it is",
+    "keep_rest_confirm": "Keep {count} remaining entities as they are?",
+    "kept_count": "{count} entities kept",
+    "keep_z2m": "Keep",
+    "keep_z2m_hint": "Keep the Zigbee2MQTT name as it is; renames no longer sync it",
+    "z2m_kept": "Zigbee2MQTT name kept on purpose:"
+  },
+  "progress": {
+    "clean": "{clean} of {total} devices clean",
+    "next": "Next pending ({count})",
+    "next_hint": "Jump to the next device with pending changes (shortcut: N)",
+    "auto_advance": "Auto-advance",
+    "auto_advance_hint": "When a device has nothing left to apply, move on to the next pending one",
+    "all_done": "Nothing left to clean up"
   }
 }

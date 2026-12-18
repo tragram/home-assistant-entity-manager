@@ -14,7 +14,13 @@
     "device_types": "Tipos de dispositivo",
     "integrations": "Integraciones",
     "unknown": "Desconocido",
-    "none_found": "No se encontraron categorías"
+    "none_found": "No se encontraron categorías",
+    "pending": "{count} pendientes",
+    "all_done": "Todos los nombres están limpios",
+    "conflicts": "{count} conflictos de ID: decidir a mano",
+    "orphans": "{count} entidades huérfanas: considera eliminarlas",
+    "broken_refs": "{count} referencias rotas en esta área",
+    "done_group": "Hecho ({count})"
   },
   "filters": {
     "select_area": "Seleccionar un área...",
@@ -412,7 +418,26 @@
     "api_token_show_once": "Copia este token ahora — se muestra una sola vez y no podrá recuperarse después.",
     "api_token_copy": "Copiar",
     "api_token_copied": "¡Copiado!",
-    "api_token_revoke_confirm": "¿Revocar el token actual? Las herramientas externas que lo usen dejarán de funcionar."
+    "api_token_revoke_confirm": "¿Revocar el token actual? Las herramientas externas que lo usen dejarán de funcionar.",
+    "deviations": "Desviaciones deliberadas",
+    "deviations_hint": "Nombres que decidiste conservar aunque las plantillas sugieran otros. Ya no cuentan como cambios pendientes. Restablece uno o todos para que las plantillas vuelvan a aplicarse.",
+    "deviations_kind": "Tipo",
+    "deviations_name": "Nombre",
+    "deviations_id": "ID",
+    "deviations_device": "Dispositivo",
+    "deviations_entity": "Entidad",
+    "deviations_missing": "ya no existe",
+    "deviations_reset_one": "Restablecer: seguir de nuevo las plantillas",
+    "deviations_reset_all": "Restablecer todo",
+    "deviations_reset_confirm": "¿Restablecer todas las desviaciones deliberadas? Sus nombres volverán a aparecer como cambios pendientes.",
+    "deviations_none": "No hay desviaciones deliberadas.",
+    "deviations_z2m": "Nombre de Zigbee2MQTT",
+    "deviations_note": "Nota",
+    "deviations_note_placeholder": "¿Por qué se conserva? (opcional)",
+    "deviations_stale": "innecesaria",
+    "deviations_stale_hint": "Lo marcado ya no existe, o las plantillas ya dan este nombre",
+    "deviations_prune": "Quitar innecesarias ({count})",
+    "deviations_template": "Plantilla"
   },
   "jobs": {
     "rename_device": "Renombrando dispositivo",
@@ -437,5 +462,31 @@
     "action_kind_error": "Sin comprobar",
     "run_in_background": "Ejecutar en segundo plano",
     "update_references": "Actualizando referencias tras un reinicio"
+  },
+  "deviation": {
+    "kept": "Conservado",
+    "template_would_be": "La plantilla daría",
+    "keep_entity": "Dejar así (desviación deliberada)",
+    "unkeep_entity": "Dejar de conservar: seguir de nuevo las plantillas",
+    "keep_device": "Conservar nombre actual",
+    "keep_device_hint": "Marcar este nombre de dispositivo como desviación deliberada de la plantilla",
+    "device_kept": "Nombre conservado a propósito",
+    "undo": "Deshacer",
+    "save_failed": "No se pudo guardar la desviación",
+    "keep_rest": "Conservar el resto",
+    "keep_rest_hint": "Dejar así todas las entidades pendientes restantes de esta lista",
+    "keep_rest_confirm": "¿Dejar así {count} entidades restantes?",
+    "kept_count": "{count} entidades conservadas",
+    "keep_z2m": "Conservar",
+    "keep_z2m_hint": "Conservar el nombre de Zigbee2MQTT; los cambios de nombre ya no lo sincronizan",
+    "z2m_kept": "Nombre de Zigbee2MQTT conservado a propósito:"
+  },
+  "progress": {
+    "clean": "{clean} de {total} dispositivos limpios",
+    "next": "Siguiente pendiente ({count})",
+    "next_hint": "Ir al siguiente dispositivo con cambios pendientes (tecla: N)",
+    "auto_advance": "Avanzar solo",
+    "auto_advance_hint": "Cuando a un dispositivo no le quede nada por aplicar, pasar al siguiente pendiente",
+    "all_done": "No queda nada por limpiar"
   }
 }

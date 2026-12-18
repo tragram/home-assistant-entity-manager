@@ -886,6 +886,13 @@
             font-weight: 500;
         }
 
+        .entity-card-simple .deviation-badge {
+            color: #7c3aed;
+            font-size: 0.85rem;
+            font-weight: 500;
+            cursor: help;
+        }
+
         .entity-card-simple .btn-group {
             display: inline-flex;
         }
@@ -1583,6 +1590,34 @@
                             </button>
                         </template>
                     </div>
+                    <!-- Cleanup progress and "next pending" navigation -->
+                    <div x-show="!loading && cleanupProgress.total > 0" class="px-3 py-2 border-b text-xs">
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <span class="text-gray-600"
+                                  x-text="t('progress.clean', {clean: cleanupProgress.clean, total: cleanupProgress.total})"></span>
+                            <span class="font-medium" :class="cleanupProgress.pending ? 'text-gray-700' : 'text-green-600'"
+                                  x-text="cleanupProgress.percent + ' %'"></span>
+                        </div>
+                        <div class="h-1.5 rounded bg-gray-200 overflow-hidden">
+                            <div class="h-full bg-green-500 transition-all" :style="'width:' + cleanupProgress.percent + '%'"></div>
+                        </div>
+                        <div class="flex items-center justify-between gap-2 mt-2">
+                            <button type="button"
+                                    class="btn btn-sm"
+                                    :class="cleanupProgress.pending ? 'btn-primary' : 'btn-ghost'"
+                                    :disabled="!cleanupProgress.pending || batchRename.mode"
+                                    @click="goToNextPending()"
+                                    :title="t('progress.next_hint')">
+                                <span x-text="t('progress.next', {count: cleanupProgress.pending})"></span>
+                                <i class="ri-arrow-right-line"></i>
+                            </button>
+                            <label class="flex items-center gap-1 text-gray-600 cursor-pointer" :title="t('progress.auto_advance_hint')">
+                                <input type="checkbox" class="w-3.5 h-3.5 accent-blue-600"
+                                       x-model="autoAdvance" @change="saveState()">
+                                <span x-text="t('progress.auto_advance')">Auto-advance</span>
+                            </label>
+                        </div>
+                    </div>
                     <template x-if="loading">
                         <div class="flex items-center justify-center py-8">
                             <i class="ri-loader-4-line animate-spin text-2xl text-blue-600"></i>
@@ -1590,32 +1625,66 @@
                     </template>
                     <template x-if="!loading">
                         <div>
-                            <template x-for="area in sortedCategories" :key="categoryMode + ':' + area.id">
+                            <template x-for="area in categoryRows" :key="categoryMode + ':' + area.id">
+                                <div>
+                                <!-- Divider in front of categories with nothing left to do -->
+                                <template x-if="area.isDivider">
+                                    <button type="button"
+                                            class="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-gray-500 bg-gray-50 border-y hover:text-gray-700"
+                                            @click="showDoneCategories = !area.open">
+                                        <i :class="area.open ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'"></i>
+                                        <i class="ri-check-double-line text-green-600"></i>
+                                        <span x-text="t('categories.done_group', {count: area.count})"></span>
+                                    </button>
+                                </template>
+                                <template x-if="!area.isDivider">
                                 <div class="hierarchy-item"
                                      :class="{ 'selected': selectedArea === area.id, 'special-area': area.isSpecial }"
                                      @click="selectArea(area)">
-                                    <div class="flex items-center justify-between">
-                                        <div class="flex-1 min-w-0">
-                                            <div class="flex items-center gap-2">
-                                                <input x-show="batchRename.mode"
-                                                       type="checkbox"
-                                                       class="w-4 h-4 accent-blue-600 shrink-0"
-                                                       :checked="batchAreaSelectionState(area.id).all"
-                                                       :indeterminate="batchAreaSelectionState(area.id).some"
-                                                       @click.stop="toggleBatchAreaDevices(area.id)"
-                                                       :aria-label="t('batch_rename.select_area')">
-                                                <i :class="area.icon || (area.isSpecial ? 'ri-question-line text-orange-500' : categoryModeIcon + ' text-blue-500')"></i>
-                                                <span class="font-medium truncate" x-text="area.name"></span>
-                                            </div>
-                                            <div class="text-xs text-gray-500 mt-0.5" x-show="area.has_override">
-                                                <span class="text-purple-500">Override</span>
-                                            </div>
+                                    <!-- Line 1: the full name; line 2: counts, so long names stay readable. -->
+                                    <div class="flex items-start gap-2 min-w-0">
+                                        <input x-show="batchRename.mode"
+                                               type="checkbox"
+                                               class="w-4 h-4 mt-0.5 accent-blue-600 shrink-0"
+                                               :checked="batchAreaSelectionState(area.id).all"
+                                               :indeterminate="batchAreaSelectionState(area.id).some"
+                                               @click.stop="toggleBatchAreaDevices(area.id)"
+                                               :aria-label="t('batch_rename.select_area')">
+                                        <i class="mt-0.5 shrink-0" :class="area.icon || (area.isSpecial ? 'ri-question-line text-orange-500' : categoryModeIcon + ' text-blue-500')"></i>
+                                        <span class="font-medium break-words min-w-0" x-text="area.name" :title="area.name"></span>
+                                    </div>
+                                    <div class="flex items-center justify-between gap-2 mt-0.5 text-xs" :class="batchRename.mode ? 'pl-12' : 'pl-6'">
+                                        <div class="flex flex-wrap items-center gap-1 min-w-0 text-gray-500">
+                                            <span x-text="area.deviceCount + ' ' + t('units.devices')"></span>
+                                            <template x-if="area.pendingCount > 0">
+                                                <span class="text-amber-600 font-medium"
+                                                      x-text="'· ' + t('categories.pending', {count: area.pendingCount})"></span>
+                                            </template>
+                                            <template x-if="area.conflictCount > 0">
+                                                <span class="text-red-600" :title="t('categories.conflicts', {count: area.conflictCount})">
+                                                    · <i class="ri-error-warning-line"></i><span x-text="area.conflictCount"></span>
+                                                </span>
+                                            </template>
+                                            <template x-if="area.orphanCount > 0">
+                                                <span class="text-gray-500" :title="t('categories.orphans', {count: area.orphanCount})">
+                                                    · <i class="ri-ghost-line"></i><span x-text="area.orphanCount"></span>
+                                                </span>
+                                            </template>
+                                            <template x-if="area.brokenCount > 0">
+                                                <span class="text-orange-600" :title="t('categories.broken_refs', {count: area.brokenCount})">
+                                                    · <i class="ri-link-unlink-m"></i><span x-text="area.brokenCount"></span>
+                                                </span>
+                                            </template>
+                                            <template x-if="area.done && area.deviceCount > 0">
+                                                <span class="text-green-600" :title="t('categories.all_done')">
+                                                    <i class="ri-check-line"></i>
+                                                </span>
+                                            </template>
                                         </div>
-                                        <div class="flex items-center gap-2">
+                                        <div class="flex items-center gap-2 shrink-0">
                                             <span x-show="batchRename.mode && batchSelectedCountForArea(area.id) > 0"
                                                   class="badge badge-blue"
                                                   x-text="batchSelectedCountForArea(area.id)"></span>
-                                            <span class="text-xs text-gray-500" x-text="area.deviceCount + ' ' + t('units.devices')"></span>
                                             <a x-show="categoryMode === 'area' && !area.isSpecial"
                                                :href="'/config/areas/area/' + area.id"
                                                target="_blank"
@@ -1626,6 +1695,8 @@
                                             </a>
                                         </div>
                                     </div>
+                                </div>
+                                </template>
                                 </div>
                             </template>
                             <div x-show="sortedCategories.length === 0" class="text-center py-8 text-gray-500">
@@ -1804,6 +1875,14 @@
                         <div class="flex items-center gap-2">
                             <span class="badge badge-gray" x-text="filteredEntities.length + ' ' + t('units.entities').toLowerCase()"></span>
                             <span class="badge badge-amber" x-show="pendingChangesCount > 0" x-text="pendingChangesCount + ' ' + t('summary.to_change')"></span>
+                            <button x-show="selectedArea !== '__no_area__' && keepableEntities.length > 0"
+                                    @click="keepRemainingEntities()"
+                                    class="btn btn-ghost btn-sm text-gray-600 hover:text-purple-600"
+                                    :disabled="deviationBusy"
+                                    :title="t('deviation.keep_rest_hint')">
+                                <i class="ri-bookmark-line"></i>
+                                <span class="hidden xl:inline" x-text="t('deviation.keep_rest')">Keep the rest</span>
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -1818,6 +1897,24 @@
                         <i class="ri-arrow-right-s-line text-gray-400 mx-1"></i>
                         <span class="text-xs font-medium text-amber-700" x-text="t('device.new_name')">New name</span>
                         <span class="text-amber-600" x-text="getExpectedDeviceName(selectedDeviceData)"></span>
+                        <button x-show="!deviceEditActive"
+                                @click.stop="setDeviceDeviation(selectedDeviceData, true)"
+                                class="btn btn-ghost btn-sm ml-auto text-gray-600 hover:text-purple-600"
+                                :disabled="deviationBusy"
+                                :title="t('deviation.keep_device_hint')">
+                            <i class="ri-bookmark-line"></i>
+                            <span x-text="t('deviation.keep_device')">Keep current name</span>
+                        </button>
+                    </div>
+                    <div x-show="selectedDeviceData?.deviation_marked" class="mb-2 text-xs flex flex-wrap items-center gap-1 text-purple-700">
+                        <i class="ri-bookmark-fill"></i>
+                        <span x-text="t('deviation.device_kept')">Name kept on purpose</span>
+                        <span x-show="selectedDeviceData?.deviation" class="text-gray-500"
+                              x-text="'(' + t('deviation.template_would_be') + ': ' + selectedDeviceData?.template_name + ')'"></span>
+                        <button @click.stop="setDeviceDeviation(selectedDeviceData, false)"
+                                class="btn btn-ghost btn-sm text-gray-600"
+                                :disabled="deviationBusy"
+                                x-text="t('deviation.undo')">Undo</button>
                     </div>
                     <label class="text-xs text-gray-500 block mb-1" x-text="t('device.base_name_label')">Device Base Name (without Area prefix)</label>
                     <div class="flex gap-2">
@@ -1900,13 +1997,30 @@
                                     <span class="text-amber-700" x-text="selectedDeviceData?.z2m_expected_name ?? selectedDeviceData?.name"></span>
                                 </div>
                             </div>
-                            <button @click="syncZ2mName(selectedDeviceData)"
-                                    :disabled="syncingZ2m"
-                                    class="shrink-0 text-xs px-2 py-1 rounded bg-amber-500 text-white hover:bg-amber-600"
-                                    :class="{'opacity-50 cursor-not-allowed': syncingZ2m}">
-                                <i class="ri-check-line mr-1"></i><span x-text="t('entity.apply_rename')">Apply rename</span>
-                            </button>
+                            <div class="flex shrink-0 gap-1">
+                                <button @click="setZ2mDeviation(selectedDeviceData, true)"
+                                        :disabled="deviationBusy"
+                                        class="text-xs px-2 py-1 rounded border border-amber-300 text-amber-800 hover:bg-amber-100"
+                                        :title="t('deviation.keep_z2m_hint')">
+                                    <i class="ri-bookmark-line mr-1"></i><span x-text="t('deviation.keep_z2m')">Keep</span>
+                                </button>
+                                <button @click="syncZ2mName(selectedDeviceData)"
+                                        :disabled="syncingZ2m"
+                                        class="text-xs px-2 py-1 rounded bg-amber-500 text-white hover:bg-amber-600"
+                                        :class="{'opacity-50 cursor-not-allowed': syncingZ2m}">
+                                    <i class="ri-check-line mr-1"></i><span x-text="t('entity.apply_rename')">Apply rename</span>
+                                </button>
+                            </div>
                         </div>
+                    </div>
+                    <div x-show="selectedDeviceData?.z2m_kept" class="mt-2 text-xs flex flex-wrap items-center gap-1 text-purple-700">
+                        <i class="ri-bookmark-fill"></i>
+                        <span x-text="t('deviation.z2m_kept')">Zigbee2MQTT name kept on purpose</span>
+                        <span class="font-mono text-gray-500" x-text="selectedDeviceData?.z2m_current_name"></span>
+                        <button @click.stop="setZ2mDeviation(selectedDeviceData, false)"
+                                class="btn btn-ghost btn-sm text-gray-600"
+                                :disabled="deviationBusy"
+                                x-text="t('deviation.undo')">Undo</button>
                     </div>
                 </div>
                 <!-- Filters - Separate section for better mobile scroll -->
@@ -2152,9 +2266,16 @@
                                         </template>
 
                                         <!-- OK badge - hide in no-area mode -->
-                                        <template x-if="selectedArea !== '__no_area__' && !entityNeedsRename(entity)">
+                                        <template x-if="selectedArea !== '__no_area__' && !entityNeedsRename(entity) && !entityPlan(entity).deviation">
                                             <div class="no-change-badge">
                                                 <i class="ri-check-line"></i> <span x-text="t('entity.no_change')">OK</span>
+                                            </div>
+                                        </template>
+                                        <!-- Kept on purpose although the templates differ -->
+                                        <template x-if="selectedArea !== '__no_area__' && !entityNeedsRename(entity) && entityPlan(entity).deviation">
+                                            <div class="deviation-badge"
+                                                 :title="t('deviation.template_would_be') + ': ' + (entityPlan(entity).template_name || t('entity.no_name')) + ' (' + entityPlan(entity).template_id + ')'">
+                                                <i class="ri-bookmark-fill"></i> <span x-text="t('deviation.kept')">Kept</span>
                                             </div>
                                         </template>
 
@@ -2166,6 +2287,23 @@
                                                 <i class="ri-error-warning-line"></i> <span x-text="t('entity.id_conflict')">ID conflict</span>
                                             </span>
                                             <div class="btn-group">
+                                                <!-- Keep as is: mark a deliberate deviation, or undo that -->
+                                                <template x-if="selectedArea !== '__no_area__' && entityNeedsRename(entity) && entitySuffixEdit(entity) === null && !deviceEditActive">
+                                                    <button @click.stop="setEntityDeviation(entity, true)"
+                                                            class="action-btn btn-outline-gray hover:text-purple-600"
+                                                            :disabled="deviationBusy"
+                                                            :title="t('deviation.keep_entity')">
+                                                        <i class="ri-bookmark-line"></i>
+                                                    </button>
+                                                </template>
+                                                <template x-if="selectedArea !== '__no_area__' && entity.deviation_marked">
+                                                    <button @click.stop="setEntityDeviation(entity, false)"
+                                                            class="action-btn btn-outline-gray text-purple-600"
+                                                            :disabled="deviationBusy"
+                                                            :title="t('deviation.unkeep_entity')">
+                                                        <i class="ri-bookmark-fill"></i>
+                                                    </button>
+                                                </template>
                                                 <!-- Quick apply button - hide in no-area mode -->
                                                 <template x-if="selectedArea !== '__no_area__' && entityNeedsRename(entity) && !deviceEditActive">
                                                     <button @click.stop="quickApplyEntity(entity)"
@@ -3108,6 +3246,9 @@
                 // Reset options of the selected device; the batch review keeps its own.
                 deviceRenameOptions: {resetEntityIds: false, resetDeviceNames: false, resetEntityNames: false},
                 planning: false,  // a plan refresh is pending
+                deviationBusy: false,  // a deviation mark is being saved
+                autoAdvance: false,  // after finishing a device, go to the next pending one
+                showDoneCategories: false,  // expand the "Done" group in the sidebar
                 renamingDevice: false,  // Loading state for device rename
                 syncingZ2m: false,  // Loading state for Z2M name sync
                 applyingEntityId: null,  // ID of entity currently being renamed
@@ -3528,7 +3669,7 @@
                     if (this.categoryMode === 'area') {
                         return this.sortedAreas.map(area => ({
                             ...area,
-                            deviceCount: this.devicesForCategory(area.id).length
+                            ...this.categoryCounts(area.id)
                         }));
                     }
 
@@ -3552,7 +3693,7 @@
                         }
                     }
                     return [...categories.values()]
-                        .map(category => ({...category, deviceCount: this.devicesForCategory(category.id).length}))
+                        .map(category => ({...category, ...this.categoryCounts(category.id)}))
                         .filter(category => !this.onlyChanges || category.deviceCount > 0)
                         .sort((a, b) => a.name.localeCompare(b.name));
                 },
@@ -3563,7 +3704,122 @@
                         .join(' ');
                 },
 
-                devicesForCategory(categoryId) {
+                // Devices shown for a category, and how many of all its
+                // devices still have pending changes.
+                categoryCounts(categoryId) {
+                    const devices = this.devicesForCategory(categoryId, false);
+                    let pendingCount = 0, conflictCount = 0, orphanCount = 0;
+                    for (const device of devices) {
+                        const status = this.deviceStatus(device);
+                        if (status.pending) pendingCount++;
+                        conflictCount += status.conflicts;
+                        orphanCount += status.orphans;
+                    }
+                    const brokenCount = this.categoryMode === 'area' ? this.brokenRefCountForArea(categoryId) : 0;
+                    const deviceCount = this.onlyChanges
+                        ? devices.filter(device => this.deviceNeedsRename(device)).length
+                        : devices.length;
+                    const done = pendingCount + conflictCount + orphanCount + brokenCount === 0;
+                    return {deviceCount, pendingCount, conflictCount, orphanCount, brokenCount, done};
+                },
+
+                // Broken references in automations, scripts and scenes assigned to an area.
+                brokenRefCountForArea(areaId) {
+                    if (!areaId || areaId.startsWith('__')) return 0;
+                    return this.brokenReferences.filter(ref => ref.area_id === areaId).length;
+                },
+
+                // The sidebar: categories with work left, then a "Done" group,
+                // expanded on request or while it holds the selection.
+                get categoryRows() {
+                    const active = this.sortedCategories.filter(category => !category.done);
+                    const done = this.sortedCategories.filter(category => category.done);
+                    if (!done.length) return active;
+                    const open = this.showDoneCategories || done.some(category => category.id === this.selectedArea);
+                    return [
+                        ...active,
+                        {id: '__done_divider__', isDivider: true, count: done.length, open},
+                        ...(open ? done : [])
+                    ];
+                },
+
+                // What is left on a device. "pending" are changes one click
+                // applies; ID conflicts and orphaned entities need a decision
+                // first, so they are counted apart.
+                deviceStatus(device) {
+                    let conflicts = 0, orphans = 0, entityPending = false;
+                    for (const entity of this.entitiesForDevice(device.id)) {
+                        if (!this.showDisabled && entity.disabled_by) continue;
+                        if (this.isOrphanEntity(entity)) {
+                            orphans++;
+                        } else if (this.entityNeedsRename(entity)) {
+                            if (this.entityHasConflict(entity)) conflicts++;
+                            else entityPending = true;
+                        }
+                    }
+                    const pending = entityPending || device.z2m_drift === true || this.deviceNameNeedsRename(device);
+                    return {pending, conflicts, orphans, clean: !pending && !conflicts && !orphans};
+                },
+
+                // Overall progress over every (enabled) device.
+                get cleanupProgress() {
+                    let total = 0, clean = 0, pending = 0;
+                    for (const device of this.hierarchy.devices) {
+                        if (!this.showDisabled && device.disabled_by) continue;
+                        const status = this.deviceStatus(device);
+                        total++;
+                        if (status.clean) clean++;
+                        if (status.pending) pending++;
+                    }
+                    return {total, clean, pending, percent: total ? Math.round(clean / total * 100) : 100};
+                },
+
+                // The next device with pending changes after the selected one,
+                // in sidebar order, wrapping around.
+                nextPendingDevice() {
+                    const order = [];
+                    const seen = new Set();
+                    for (const category of this.sortedCategories) {
+                        const devices = this.devicesForCategory(category.id, false).sort((a, b) =>
+                            (a.base_name || a.name || '').localeCompare(b.base_name || b.name || ''));
+                        for (const device of devices) {
+                            if (seen.has(device.id)) continue;
+                            seen.add(device.id);
+                            order.push({category, device});
+                        }
+                    }
+                    const start = order.findIndex(item => item.device.id === this.selectedDevice);
+                    for (let step = 1; step <= order.length; step++) {
+                        const item = order[(start + step + order.length) % order.length];
+                        if (item.device.id !== this.selectedDevice && this.deviceStatus(item.device).pending) return item;
+                    }
+                    return null;
+                },
+
+                goToNextPending() {
+                    const next = this.nextPendingDevice();
+                    if (!next) {
+                        this.showMessage(this.t('progress.all_done'), 'success');
+                        return false;
+                    }
+                    if (this.selectedArea !== next.category.id) this.selectArea(next.category);
+                    this.selectDevice(next.device);
+                    requestAnimationFrame(() => {
+                        document.querySelector('.device-item.selected')?.scrollIntoView({block: 'nearest'});
+                    });
+                    return true;
+                },
+
+                // With auto-advance on, move on once the selected device has
+                // nothing left to apply.
+                maybeAdvance() {
+                    if (!this.autoAdvance || this.batchRename.mode || !this.selectedDeviceData) return;
+                    if (this.isVirtualDevice(this.selectedDevice)) return;
+                    if (this.deviceStatus(this.selectedDeviceData).pending) return;
+                    this.goToNextPending();
+                },
+
+                devicesForCategory(categoryId, onlyChanges = this.onlyChanges) {
                     let devices;
                     if (this.categoryMode === 'area') {
                         devices = this.hierarchy.devices.filter(device =>
@@ -3581,7 +3837,7 @@
                         );
                     }
                     if (!this.showDisabled) devices = devices.filter(device => !device.disabled_by);
-                    if (this.onlyChanges) devices = devices.filter(device => this.deviceNeedsRename(device));
+                    if (onlyChanges) devices = devices.filter(device => this.deviceNeedsRename(device));
                     return devices;
                 },
 
@@ -3949,6 +4205,16 @@
 
                     // Restore selection from localStorage/URL
                     this.restoreState();
+
+                    // "n" jumps to the next device with pending changes.
+                    window.addEventListener('keydown', event => {
+                        if (event.key !== 'n' || event.ctrlKey || event.metaKey || event.altKey) return;
+                        const target = event.target;
+                        if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+                        if (this.batchRename.mode || this.loading) return;
+                        event.preventDefault();
+                        this.goToNextPending();
+                    });
                 },
 
                 // Save selection state (localStorage + URL)
@@ -3959,7 +4225,8 @@
                         device: this.selectedDevice,
                         filters: {
                             onlyChanges: this.onlyChanges,
-                            showDisabled: this.showDisabled
+                            showDisabled: this.showDisabled,
+                            autoAdvance: this.autoAdvance
                         }
                     };
 
@@ -4023,6 +4290,7 @@
                     if (filters) {
                         if (typeof filters.onlyChanges === 'boolean') this.onlyChanges = filters.onlyChanges;
                         if (typeof filters.showDisabled === 'boolean') this.showDisabled = filters.showDisabled;
+                        if (typeof filters.autoAdvance === 'boolean') this.autoAdvance = filters.autoAdvance;
                     }
 
                     // Apply restored selection
@@ -5031,6 +5299,117 @@
                         .some(e => (this.showDisabled || !e.disabled_by) && this.entityNeedsRename(e));
                 },
 
+                // Mark or unmark a deliberate deviation: the entity keeps its
+                // current ID and name although the templates differ.
+                async setEntityDeviation(entity, keep) {
+                    const ok = await this.saveDeviation(keep
+                        ? {method: 'POST', url: 'api/deviations', body: {entity_id: entity.id}}
+                        : {method: 'DELETE', url: 'api/deviations/entity/' + encodeURIComponent(entity.registry_id)});
+                    if (!ok) return;
+                    this.markEntityKept(entity, keep);
+                    if (this.devicePlan || entity._plan) this.schedulePlanRefresh();
+                    if (keep) this.maybeAdvance();
+                },
+
+                // Pending entities "Keep the rest" would keep: not orphans,
+                // which should be deleted instead, and not ones being edited.
+                get keepableEntities() {
+                    if (this.deviceEditActive) return [];
+                    return this.filteredEntities.filter(entity =>
+                        this.entityNeedsRename(entity) && this.entitySuffixEdit(entity) === null && !this.isOrphanEntity(entity));
+                },
+
+                async keepRemainingEntities() {
+                    const entities = this.keepableEntities;
+                    if (!entities.length) return;
+                    if (!window.confirm(this.t('deviation.keep_rest_confirm', {count: entities.length}))) return;
+                    const ok = await this.saveDeviation(
+                        {method: 'POST', url: 'api/deviations', body: {entity_ids: entities.map(entity => entity.id)}});
+                    if (!ok) return;
+                    for (const entity of entities) this.markEntityKept(entity, true);
+                    this.showMessage(this.t('deviation.kept_count', {count: entities.length}), 'success');
+                    this.maybeAdvance();
+                },
+
+                // Reflect a mark locally, so the lists update without a reload.
+                markEntityKept(entity, keep) {
+                    if (keep && entity.needs_rename) {
+                        Object.assign(entity, {
+                            deviation: true,
+                            template_entity_id: entity.suggested_entity_id,
+                            template_name: entity.suggested_name,
+                            suggested_entity_id: entity.id,
+                            suggested_name: entity.original_name,
+                            needs_rename: false,
+                            id_conflict: false
+                        });
+                    } else if (!keep && entity.deviation) {
+                        Object.assign(entity, {
+                            deviation: false,
+                            suggested_entity_id: entity.template_entity_id,
+                            suggested_name: entity.template_name,
+                            needs_rename: true
+                        });
+                    }
+                    entity.deviation_marked = keep;
+                },
+
+                // Keep a device's Zigbee2MQTT name: no drift, no sync on renames.
+                async setZ2mDeviation(device, keep) {
+                    if (!device) return;
+                    const ok = await this.saveDeviation(keep
+                        ? {method: 'POST', url: 'api/deviations', body: {z2m_device_id: device.id}}
+                        : {method: 'DELETE', url: 'api/deviations/z2m/' + encodeURIComponent(device.id)});
+                    if (!ok) return;
+                    const targets = new Set([device, this.hierarchy.devices.find(d => d.id === device.id)].filter(Boolean));
+                    for (const target of targets) {
+                        target.z2m_kept = keep;
+                        target.z2m_drift = !keep && target.z2m_current_name != null &&
+                            target.z2m_current_name !== (target.z2m_expected_name ?? target.name);
+                    }
+                    if (keep) this.maybeAdvance();
+                },
+
+                // Mark or unmark a device whose name is kept on purpose.
+                async setDeviceDeviation(device, keep) {
+                    if (!device) return;
+                    const ok = await this.saveDeviation(keep
+                        ? {method: 'POST', url: 'api/deviations', body: {device_id: device.id}}
+                        : {method: 'DELETE', url: 'api/deviations/device/' + encodeURIComponent(device.id)});
+                    if (!ok) return;
+                    // The selected device's data is a copy; update both.
+                    const targets = [device, this.hierarchy.devices.find(d => d.id === device.id)].filter(Boolean);
+                    for (const target of new Set(targets)) {
+                        if (keep && target.name !== target.suggested_name) {
+                            Object.assign(target, {deviation: true, template_name: target.suggested_name, suggested_name: target.name});
+                        } else if (!keep && target.deviation) {
+                            Object.assign(target, {deviation: false, suggested_name: target.template_name});
+                        }
+                        target.deviation_marked = keep;
+                    }
+                    if (keep) this.maybeAdvance();
+                },
+
+                async saveDeviation({method, url, body}) {
+                    if (this.deviationBusy) return false;
+                    this.deviationBusy = true;
+                    try {
+                        const response = await fetch(url, {
+                            method,
+                            headers: body ? {'Content-Type': 'application/json'} : {},
+                            body: body ? JSON.stringify(body) : undefined
+                        });
+                        const data = await response.json().catch(() => ({}));
+                        if (!response.ok) throw new Error(data.error || response.statusText);
+                        return true;
+                    } catch (error) {
+                        this.showMessage(this.t('deviation.save_failed') + ': ' + error.message, 'error');
+                        return false;
+                    } finally {
+                        this.deviationBusy = false;
+                    }
+                },
+
                 // Check if any device/entity in an area needs renaming
                 areaNeedsRename(area) {
                     if (!area) return false;
@@ -5068,6 +5447,7 @@
                             this.showActionRequired(data.action_required, message);
                         }
                         await this.loadHierarchy();
+                        this.maybeAdvance();
                     } catch (error) {
                         this.showMessage('Error: ' + error.message, 'error');
                     } finally {
@@ -5505,6 +5885,7 @@
                         const updated = this.hierarchy.devices.find(d => d.id === id);
                         if (updated) this.selectedDeviceData = updated;
                     }
+                    if (!this.jobFailed(job)) this.maybeAdvance();
                 },
 
                 // Rename the selected device and all its entities as one job,
@@ -5576,6 +5957,7 @@
                             // (loadHierarchy löst selectedDeviceData neu auf -> Drift-Box verschwindet)
                             await new Promise(resolve => setTimeout(resolve, 600));
                             await this.loadHierarchy();
+                            this.maybeAdvance();
                         } else {
                             this.showMessage('Z2M-Sync fehlgeschlagen: ' + (data.error || data.message || ''), 'error');
                         }
@@ -5692,6 +6074,7 @@
                     }
                     this.discardEntityEdits();
                     await this.loadHierarchy();
+                    if (!this.jobFailed(job)) this.maybeAdvance();
                 },
 
                 async syncZ2mDrift(deviceIds) {

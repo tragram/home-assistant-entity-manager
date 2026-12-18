@@ -77,6 +77,9 @@ def test_preview_plans_device_rename_without_touching_registry(restructurer) -> 
             "changed": True,
             "clears_override": False,
             "conflict": False,
+            "deviation": False,
+            "template_id": None,
+            "template_name": None,
         }
     ]
     assert restructurer.devices["device-1"].get("name_by_user") is None

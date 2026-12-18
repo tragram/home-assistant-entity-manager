@@ -637,6 +637,95 @@
             </div>
         </div>
 
+        <!-- Deliberate deviations -->
+        <div class="mapping-section" style="margin-top: 24px;">
+            <div class="section-header">
+                <h2>
+                    <i class="ri-bookmark-line"></i>
+                    <span x-text="t('settings.deviations')">Deliberate deviations</span>
+                </h2>
+                <div style="display: flex; gap: 8px;">
+                    <button class="add-btn" style="background: #6b7280;"
+                            x-show="staleDeviationCount > 0"
+                            @click="pruneDeviations()" :disabled="deviationsBusy"
+                            :title="t('settings.deviations_stale_hint')">
+                        <i class="ri-eraser-line"></i>
+                        <span x-text="t('settings.deviations_prune', {count: staleDeviationCount})">Remove unneeded</span>
+                    </button>
+                    <button class="add-btn" style="background: #ef4444;"
+                            x-show="deviationRows.length > 0"
+                            @click="clearDeviations()" :disabled="deviationsBusy">
+                        <i class="ri-refresh-line"></i>
+                        <span x-text="t('settings.deviations_reset_all')">Reset all</span>
+                    </button>
+                </div>
+            </div>
+            <div style="padding: 20px 20px 0;">
+                <p style="color: #6b7280; font-size: 0.9rem; margin-bottom: 16px;" x-text="t('settings.deviations_hint')"></p>
+            </div>
+            <table class="mappings-table" x-show="deviationRows.length > 0">
+                <thead>
+                    <tr>
+                        <th style="width: 14%" x-text="t('settings.deviations_kind')">Kind</th>
+                        <th style="width: 30%" x-text="t('settings.deviations_name')">Name</th>
+                        <th style="width: 26%" x-text="t('settings.deviations_id')">ID</th>
+                        <th style="width: 22%" x-text="t('settings.deviations_note')">Note</th>
+                        <th style="width: 8%" x-text="t('settings.th_actions')">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="item in deviationRows" :key="item.kind + ':' + item.id">
+                        <tr :style="item.stale ? 'opacity: 0.6' : ''">
+                            <td>
+                                <span class="system-badge">
+                                    <i :class="deviationKindIcon(item.kind)"></i>
+                                    <span x-text="t('settings.deviations_' + item.kind)"></span>
+                                </span>
+                            </td>
+                            <td>
+                                <span x-text="item.name || '—'"></span>
+                                <span x-show="item.missing" class="system-default" x-text="'(' + t('settings.deviations_missing') + ')'"></span>
+                                <span x-show="item.stale && !item.missing" class="system-default"
+                                      :title="t('settings.deviations_stale_hint')"
+                                      x-text="'(' + t('settings.deviations_stale') + ')'"></span>
+                                <div x-show="!item.stale && item.template_name" class="system-default" style="font-size: 0.8rem;">
+                                    <span x-text="t('settings.deviations_template')"></span>:
+                                    <span x-text="item.template_name"></span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="type-key" x-text="item.entity_id || item.device_name || item.id"></span>
+                                <div x-show="!item.stale && item.template_id" class="system-default" style="font-size: 0.8rem;">
+                                    <span x-text="t('settings.deviations_template')"></span>:
+                                    <span x-text="item.template_id"></span>
+                                </div>
+                            </td>
+                            <td>
+                                <input type="text" class="edit-input" style="width: 100%;" maxlength="500"
+                                       :value="item.note"
+                                       :placeholder="t('settings.deviations_note_placeholder')"
+                                       @change="saveDeviationNote(item, $event.target.value)">
+                            </td>
+                            <td>
+                                <div class="action-btns">
+                                    <button class="action-btn delete"
+                                            @click="removeDeviation(item)"
+                                            :disabled="deviationsBusy"
+                                            :title="t('settings.deviations_reset_one')">
+                                        <i class="ri-refresh-line"></i>
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+            <div class="empty-state" x-show="deviationRows.length === 0">
+                <i class="ri-bookmark-line"></i>
+                <p x-text="t('settings.deviations_none')">No deliberate deviations.</p>
+            </div>
+        </div>
+
         <!-- External API access -->
         <div class="mapping-section" style="margin-top: 24px;">
             <div class="section-header">
@@ -763,6 +852,8 @@
                 namingPreview: {},
                 namingMessage: '',
                 namingError: false,
+                deviations: { entities: [], devices: [], z2m: [] },
+                deviationsBusy: false,
 
                 // Translation function with reactivity
                 t(key, params) {
@@ -787,6 +878,94 @@
                     await this.loadMappings();
                     await this.loadApiToken();
                     await this.loadNamingTemplates();
+                    await this.loadDeviations();
+                },
+
+                // --- Deliberate deviations ---
+
+                get deviationRows() {
+                    return [
+                        ...this.deviations.devices.map(item => ({...item, kind: 'device'})),
+                        ...this.deviations.z2m.map(item => ({...item, kind: 'z2m'})),
+                        ...this.deviations.entities.map(item => ({...item, kind: 'entity'}))
+                    ];
+                },
+
+                get staleDeviationCount() {
+                    return this.deviationRows.filter(item => item.stale).length;
+                },
+
+                deviationKindIcon(kind) {
+                    return {device: 'ri-device-line', z2m: 'ri-wireless-charging-line', entity: 'ri-price-tag-3-line'}[kind];
+                },
+
+                async saveDeviationNote(item, note) {
+                    try {
+                        const response = await fetch(
+                            'api/deviations/' + item.kind + '/' + encodeURIComponent(item.id),
+                            { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ note }) }
+                        );
+                        if (!response.ok) throw new Error(response.statusText);
+                        const list = {device: 'devices', z2m: 'z2m', entity: 'entities'}[item.kind];
+                        const stored = this.deviations[list].find(entry => entry.id === item.id);
+                        if (stored) stored.note = note.trim();
+                    } catch (e) {
+                        console.error('Failed to save note', e);
+                    }
+                },
+
+                async pruneDeviations() {
+                    this.deviationsBusy = true;
+                    try {
+                        const response = await fetch('api/deviations/prune', { method: 'POST' });
+                        if (!response.ok) throw new Error(response.statusText);
+                        await this.loadDeviations();
+                    } catch (e) {
+                        console.error('Failed to remove unneeded deviations', e);
+                    } finally {
+                        this.deviationsBusy = false;
+                    }
+                },
+
+                async loadDeviations() {
+                    try {
+                        const response = await fetch('api/deviations');
+                        const data = await response.json();
+                        if (!response.ok) throw new Error(data.error || 'Failed to load deviations');
+                        this.deviations = { entities: data.entities || [], devices: data.devices || [], z2m: data.z2m || [] };
+                    } catch (e) {
+                        console.error('Failed to load deviations', e);
+                    }
+                },
+
+                async removeDeviation(item) {
+                    this.deviationsBusy = true;
+                    try {
+                        const response = await fetch(
+                            'api/deviations/' + item.kind + '/' + encodeURIComponent(item.id),
+                            { method: 'DELETE' }
+                        );
+                        if (!response.ok && response.status !== 404) throw new Error(response.statusText);
+                        await this.loadDeviations();
+                    } catch (e) {
+                        console.error('Failed to remove deviation', e);
+                    } finally {
+                        this.deviationsBusy = false;
+                    }
+                },
+
+                async clearDeviations() {
+                    if (!window.confirm(this.t('settings.deviations_reset_confirm'))) return;
+                    this.deviationsBusy = true;
+                    try {
+                        const response = await fetch('api/deviations', { method: 'DELETE' });
+                        if (!response.ok) throw new Error(response.statusText);
+                        await this.loadDeviations();
+                    } catch (e) {
+                        console.error('Failed to reset deviations', e);
+                    } finally {
+                        this.deviationsBusy = false;
+                    }
                 },
 
                 async loadNamingTemplates() {

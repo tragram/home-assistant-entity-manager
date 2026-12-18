@@ -65,6 +65,10 @@ class EntityPlan:
     changed: bool
     clears_override: bool
     conflict: bool = False  # another entity already uses ``new_id``
+    # Kept on purpose although the templates differ; the template's outcome:
+    deviation: bool = False
+    template_id: Optional[str] = None
+    template_name: Optional[str] = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -95,6 +99,7 @@ class DevicePlan:
     device_changed: bool
     entities: list[EntityPlan]
     renamed: EntityRestructurer = field(repr=False, compare=False)  # registry after the device change
+    deviation: bool = False  # the name is kept on purpose although the template differs
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -102,6 +107,7 @@ class DevicePlan:
             "current_name": self.current_name,
             "new_name": self.new_name,
             "device_changed": self.device_changed,
+            "deviation": self.deviation,
             "entities": [entity.as_dict() for entity in self.entities],
         }
 
@@ -296,7 +302,7 @@ def _plan_entity(
     name = None if options.reset_entity_names and explicit is None else rendered
 
     info = restructurer.entities.get(entity_id, {})
-    return EntityPlan(
+    plan = EntityPlan(
         old_id=entity_id,
         new_id=new_id,
         name=name,
@@ -305,6 +311,26 @@ def _plan_entity(
         new_name=effective_registry_name({**info, "name": name}),
         changed=new_id != entity_id or not registry_name_matches(info, name),
         clears_override=name is None and not registry_name_matches(info, None),
+    )
+    # A deliberate deviation keeps the entity as it is, unless its suffix is
+    # edited explicitly.
+    if plan.changed and explicit is None and restructurer.deviations.has_entity(info.get("id")):
+        return _kept_plan(plan, info)
+    return plan
+
+
+def _kept_plan(plan: EntityPlan, info: Mapping[str, Any]) -> EntityPlan:
+    """Turn ``plan`` into one that keeps the entity, remembering the template's outcome."""
+    return replace(
+        plan,
+        new_id=plan.old_id,
+        name=info.get("name"),
+        new_name=plan.old_name,
+        changed=False,
+        clears_override=False,
+        deviation=True,
+        template_id=plan.new_id,
+        template_name=plan.new_name,
     )
 
 
@@ -326,23 +352,31 @@ def plan_device(
         raise KeyError(f"Unknown device {device_id}")
 
     current_name = current_device_name(device)
+    current_base = restructurer.device_base_name(device_id)
+    base_name = current_base if request.base_name is None else request.base_name
     if request.reset_device_name:
         new_name = device.get("name") or device.get("model") or ""
         name_by_user = None
         device_changed = device_has_visible_name_override(device)
     else:
-        base_name = request.base_name
-        if base_name is None:
-            base_name = restructurer.device_base_name(device_id)
         new_name = restructurer.generate_device_name(device_id, base_name)
         name_by_user = new_name
         device_changed = new_name != current_name
+    # A deliberate deviation keeps the device's name unless the user edits it.
+    deviation = (
+        device_changed
+        and not request.reset_device_name
+        and base_name == current_base
+        and restructurer.deviations.has_device(device_id)
+    )
+    if deviation:
+        new_name, name_by_user, device_changed = current_name, device.get("name_by_user"), False
     renamed = restructurer.with_device_name(device_id, name_by_user) if device_changed else restructurer
 
     scope = device_entity_scope(restructurer, device_id)
     captured = capture_suffixes(restructurer, scope, states_by_id, device_id)
     entities = plan_entities(renamed, scope, states_by_id, captured, request.options, mappings, device_id)
-    return DevicePlan(device_id, current_name, new_name, name_by_user, device_changed, entities, renamed)
+    return DevicePlan(device_id, current_name, new_name, name_by_user, device_changed, entities, renamed, deviation)
 
 
 def plan_name_reset(restructurer: EntityRestructurer, entity_id: str) -> EntityPlan:

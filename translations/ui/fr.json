@@ -14,7 +14,13 @@
     "device_types": "Types d'appareil",
     "integrations": "Intégrations",
     "unknown": "Inconnu",
-    "none_found": "Aucune catégorie trouvée"
+    "none_found": "Aucune catégorie trouvée",
+    "pending": "{count} en attente",
+    "all_done": "Tous les noms sont propres",
+    "conflicts": "{count} conflits d'ID : à trancher à la main",
+    "orphans": "{count} entités orphelines : à supprimer ?",
+    "broken_refs": "{count} références cassées dans cette zone",
+    "done_group": "Terminé ({count})"
   },
   "filters": {
     "select_area": "Sélectionner une zone...",
@@ -412,7 +418,26 @@
     "api_token_show_once": "Copiez ce jeton maintenant — il n'est affiché qu'une seule fois et ne pourra pas être récupéré ensuite.",
     "api_token_copy": "Copier",
     "api_token_copied": "Copié !",
-    "api_token_revoke_confirm": "Révoquer le jeton actuel ? Les outils externes qui l'utilisent cesseront de fonctionner."
+    "api_token_revoke_confirm": "Révoquer le jeton actuel ? Les outils externes qui l'utilisent cesseront de fonctionner.",
+    "deviations": "Écarts voulus",
+    "deviations_hint": "Noms que vous avez choisi de garder bien que les modèles de nommage proposent autre chose. Ils ne comptent plus comme modifications en attente. Réinitialisez-en un ou tous pour que les modèles s'appliquent à nouveau.",
+    "deviations_kind": "Type",
+    "deviations_name": "Nom",
+    "deviations_id": "ID",
+    "deviations_device": "Appareil",
+    "deviations_entity": "Entité",
+    "deviations_missing": "n'existe plus",
+    "deviations_reset_one": "Réinitialiser : suivre à nouveau les modèles",
+    "deviations_reset_all": "Tout réinitialiser",
+    "deviations_reset_confirm": "Réinitialiser tous les écarts voulus ? Leurs noms réapparaîtront comme modifications en attente.",
+    "deviations_none": "Aucun écart voulu.",
+    "deviations_z2m": "Nom Zigbee2MQTT",
+    "deviations_note": "Note",
+    "deviations_note_placeholder": "Pourquoi le garder ? (facultatif)",
+    "deviations_stale": "inutile",
+    "deviations_stale_hint": "Ce qui est marqué a disparu, ou les modèles donnent déjà ce nom",
+    "deviations_prune": "Retirer les inutiles ({count})",
+    "deviations_template": "Modèle"
   },
   "jobs": {
     "rename_device": "Renommage de l’appareil",
@@ -437,5 +462,31 @@
     "action_kind_error": "Non vérifié",
     "run_in_background": "Exécuter en arrière-plan",
     "update_references": "Mise à jour des références après un redémarrage"
+  },
+  "deviation": {
+    "kept": "Conservé",
+    "template_would_be": "Le modèle donnerait",
+    "keep_entity": "Garder tel quel (écart voulu)",
+    "unkeep_entity": "Ne plus garder : suivre à nouveau les modèles",
+    "keep_device": "Garder le nom actuel",
+    "keep_device_hint": "Marquer ce nom d'appareil comme un écart voulu par rapport au modèle",
+    "device_kept": "Nom conservé volontairement",
+    "undo": "Annuler",
+    "save_failed": "Impossible d'enregistrer l'écart",
+    "keep_rest": "Garder le reste",
+    "keep_rest_hint": "Garder telles quelles toutes les entités en attente restantes de cette liste",
+    "keep_rest_confirm": "Garder telles quelles les {count} entités restantes ?",
+    "kept_count": "{count} entités conservées",
+    "keep_z2m": "Garder",
+    "keep_z2m_hint": "Garder le nom Zigbee2MQTT tel quel ; les renommages ne le synchronisent plus",
+    "z2m_kept": "Nom Zigbee2MQTT conservé volontairement :"
+  },
+  "progress": {
+    "clean": "{clean} sur {total} appareils propres",
+    "next": "Suivant en attente ({count})",
+    "next_hint": "Aller à l'appareil suivant avec des modifications en attente (touche : N)",
+    "auto_advance": "Avancer automatiquement",
+    "auto_advance_hint": "Quand un appareil n'a plus rien à appliquer, passer au suivant en attente",
+    "all_done": "Plus rien à nettoyer"
   }
 }

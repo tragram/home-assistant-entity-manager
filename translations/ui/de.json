@@ -14,7 +14,13 @@
     "device_types": "Gerätetypen",
     "integrations": "Integrationen",
     "unknown": "Unbekannt",
-    "none_found": "Keine Kategorien gefunden"
+    "none_found": "Keine Kategorien gefunden",
+    "pending": "{count} offen",
+    "all_done": "Alle Namen sind sauber",
+    "conflicts": "{count} ID-Konflikte: von Hand entscheiden",
+    "orphans": "{count} verwaiste Entitäten: ggf. löschen",
+    "broken_refs": "{count} defekte Referenzen in diesem Bereich",
+    "done_group": "Erledigt ({count})"
   },
   "filters": {
     "select_area": "Wähle einen Bereich...",
@@ -392,7 +398,26 @@
     "api_token_show_once": "Kopiere diesen Token jetzt — er wird nur einmal angezeigt und kann später nicht erneut abgerufen werden.",
     "api_token_copy": "Kopieren",
     "api_token_copied": "Kopiert!",
-    "api_token_revoke_confirm": "Aktuellen Token widerrufen? Externe Tools, die ihn nutzen, funktionieren dann nicht mehr."
+    "api_token_revoke_confirm": "Aktuellen Token widerrufen? Externe Tools, die ihn nutzen, funktionieren dann nicht mehr.",
+    "deviations": "Bewusste Abweichungen",
+    "deviations_hint": "Namen, die du behalten willst, obwohl die Namensvorlagen etwas anderes vorschlagen. Sie zählen nicht mehr als offene Änderungen. Setze einzelne oder alle zurück, damit die Vorlagen wieder gelten.",
+    "deviations_kind": "Art",
+    "deviations_name": "Name",
+    "deviations_id": "ID",
+    "deviations_device": "Gerät",
+    "deviations_entity": "Entität",
+    "deviations_missing": "existiert nicht mehr",
+    "deviations_reset_one": "Zurücksetzen: wieder den Vorlagen folgen",
+    "deviations_reset_all": "Alle zurücksetzen",
+    "deviations_reset_confirm": "Alle bewussten Abweichungen zurücksetzen? Ihre Namen erscheinen dann wieder als offene Änderungen.",
+    "deviations_none": "Keine bewussten Abweichungen.",
+    "deviations_z2m": "Zigbee2MQTT-Name",
+    "deviations_note": "Notiz",
+    "deviations_note_placeholder": "Warum beibehalten? (optional)",
+    "deviations_stale": "nicht mehr nötig",
+    "deviations_stale_hint": "Das Markierte existiert nicht mehr, oder die Vorlagen ergeben diesen Namen ohnehin",
+    "deviations_prune": "Unnötige entfernen ({count})",
+    "deviations_template": "Vorlage"
   },
   "type_mappings": {
     "light": "Licht",
@@ -437,5 +462,31 @@
     "action_kind_error": "Nicht geprüft",
     "run_in_background": "Im Hintergrund ausführen",
     "update_references": "Verweise nach einem Neustart aktualisieren"
+  },
+  "deviation": {
+    "kept": "Beibehalten",
+    "template_would_be": "Vorlage ergäbe",
+    "keep_entity": "So belassen (bewusste Abweichung)",
+    "unkeep_entity": "Nicht mehr beibehalten: wieder den Vorlagen folgen",
+    "keep_device": "Aktuellen Namen behalten",
+    "keep_device_hint": "Diesen Gerätenamen als bewusste Abweichung von der Vorlage markieren",
+    "device_kept": "Name bewusst beibehalten",
+    "undo": "Rückgängig",
+    "save_failed": "Abweichung konnte nicht gespeichert werden",
+    "keep_rest": "Rest behalten",
+    "keep_rest_hint": "Alle übrigen offenen Entitäten dieser Liste so belassen",
+    "keep_rest_confirm": "{count} übrige Entitäten so belassen?",
+    "kept_count": "{count} Entitäten beibehalten",
+    "keep_z2m": "Behalten",
+    "keep_z2m_hint": "Zigbee2MQTT-Namen so belassen; Umbenennungen gleichen ihn nicht mehr an",
+    "z2m_kept": "Zigbee2MQTT-Name bewusst beibehalten:"
+  },
+  "progress": {
+    "clean": "{clean} von {total} Geräten sauber",
+    "next": "Nächstes offenes ({count})",
+    "next_hint": "Zum nächsten Gerät mit offenen Änderungen springen (Taste: N)",
+    "auto_advance": "Automatisch weiter",
+    "auto_advance_hint": "Sobald an einem Gerät nichts mehr anzuwenden ist, zum nächsten offenen wechseln",
+    "all_done": "Nichts mehr aufzuräumen"
   }
 }

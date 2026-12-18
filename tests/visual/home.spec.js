@@ -139,10 +139,18 @@ test("batch preview keeps expanded rows stable while recalculating", async ({ pa
 
     finishRequest({
       ok: true,
-      json: async () => ({ rendered: [
-        { device_name: "New Light" },
-        { entity_id: "light.new_light", entity_name: "Light" },
-      ] }),
+      json: async () => ({ devices: [{
+        device_id: "light",
+        new_name: "New Light",
+        device_changed: true,
+        entities: [{
+          old_id: "light.old_light",
+          new_id: "light.new_light",
+          old_name: "Light",
+          new_name: "Light",
+          changed: true,
+        }],
+      }] }),
     });
     await refresh;
 
@@ -164,4 +172,110 @@ test("batch preview keeps expanded rows stable while recalculating", async ({ pa
     newName: "New Light",
     previewing: false,
   });
+});
+
+test("categories count pending devices and kept entities stop counting", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const app = entityManager();
+    app.categoryMode = "area";
+    app.hierarchy = {
+      floors: [],
+      areas: [{ id: "living", name: "A very long living room name that used to be cut off" }],
+      devices: [
+        { id: "clean", area_id: "living", name: "Lamp", suggested_name: "Lamp" },
+        { id: "dirty", area_id: "living", name: "Plug", suggested_name: "Plug" },
+      ],
+      entities: [{
+        id: "switch.my_plug",
+        registry_id: "registry-plug",
+        device_id: "dirty",
+        original_name: "Plug",
+        suggested_name: "Plug",
+        suggested_entity_id: "switch.living_plug",
+        needs_rename: true,
+      }],
+    };
+    const before = app.sortedCategories[0];
+
+    window.fetch = async () => new Response("{}", { status: 200 });
+    await app.setEntityDeviation(app.hierarchy.entities[0], true);
+    const kept = { ...app.hierarchy.entities[0] };
+    const after = app.sortedCategories[0];
+
+    await app.setEntityDeviation(app.hierarchy.entities[0], false);
+    const restored = app.sortedCategories[0];
+
+    return {
+      before: [before.deviceCount, before.pendingCount],
+      after: [after.deviceCount, after.pendingCount],
+      restored: [restored.deviceCount, restored.pendingCount],
+      kept: [kept.needs_rename, kept.deviation, kept.template_entity_id, kept.suggested_entity_id],
+    };
+  });
+
+  expect(result.before).toEqual([2, 1]);
+  expect(result.after).toEqual([2, 0]);
+  expect(result.restored).toEqual([2, 1]);
+  expect(result.kept).toEqual([false, true, "switch.living_plug", "switch.my_plug"]);
+});
+
+test("conflicts, orphans and kept Z2M names count apart; next pending walks devices", async ({ page }) => {
+  await page.goto("/");
+
+  const result = await page.evaluate(async () => {
+    const app = entityManager();
+    app.categoryMode = "area";
+    app.hierarchy = {
+      floors: [],
+      areas: [
+        { id: "a", name: "Attic" },
+        { id: "b", name: "Basement" },
+        { id: "c", name: "Cellar" },
+      ],
+      devices: [
+        { id: "a1", area_id: "a", name: "Fan", suggested_name: "Fan", base_name: "Fan" },
+        { id: "a2", area_id: "a", name: "Lamp", suggested_name: "Lamp", base_name: "Lamp" },
+        { id: "b1", area_id: "b", name: "Pump", suggested_name: "Pump", base_name: "Pump" },
+        { id: "c1", area_id: "c", name: "Plug", suggested_name: "Plug", base_name: "Plug",
+          z2m_drift: true, z2m_current_name: "old", z2m_expected_name: "Plug" },
+      ],
+      entities: [
+        { id: "fan.x", registry_id: "r1", device_id: "a1", needs_rename: true, suggested_entity_id: "fan.attic_fan" },
+        { id: "light.x", registry_id: "r2", device_id: "a2", needs_rename: true, id_conflict: true },
+        { id: "switch.x", registry_id: "r3", device_id: "b1", is_orphan: true },
+      ],
+    };
+    app.brokenReferences = [{ area_id: "b", missing_entity_id: "switch.gone" }];
+    const pick = ({ id, pendingCount, conflictCount, orphanCount, brokenCount, done }) =>
+      ({ id, pendingCount, conflictCount, orphanCount, brokenCount, done });
+
+    const counts = app.sortedCategories.map(pick);
+    const progress = app.cleanupProgress;
+
+    const visited = [];
+    app.goToNextPending();
+    visited.push(app.selectedDevice);
+    app.goToNextPending();
+    visited.push(app.selectedDevice);
+
+    window.fetch = async () => new Response("{}", { status: 200 });
+    await app.setZ2mDeviation(app.hierarchy.devices.find((d) => d.id === "c1"), true);
+    const afterKeep = app.sortedCategories.find((c) => c.id === "c");
+    const rows = app.categoryRows.map((row) => row.isDivider ? `done:${row.count}:${row.open}` : row.id);
+
+    return { counts, progress, visited, cellarDone: afterKeep.done, rows };
+  });
+
+  expect(result.counts).toEqual([
+    { id: "a", pendingCount: 1, conflictCount: 1, orphanCount: 0, brokenCount: 0, done: false },
+    { id: "b", pendingCount: 0, conflictCount: 0, orphanCount: 1, brokenCount: 1, done: false },
+    { id: "c", pendingCount: 1, conflictCount: 0, orphanCount: 0, brokenCount: 0, done: false },
+  ]);
+  expect(result.progress).toEqual({ total: 4, clean: 0, pending: 2, percent: 0 });
+  expect(result.visited).toEqual(["a1", "c1"]);
+  expect(result.cellarDone).toBe(true);
+  // The selected Cellar stays visible, so the Done group is open.
+  expect(result.rows).toEqual(["a", "b", "done:1:true", "c"]);
 });

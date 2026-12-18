@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from deviations import DeviationStore
 from ha_client import HomeAssistantClient
 from name_slug import normalize_name
 from naming_overrides import NamingOverrides
@@ -64,6 +65,7 @@ class EntityRestructurer:
         type_mappings: Optional[Any] = None,
         naming_templates: Optional[NamingTemplates] = None,
         language: str = "en",
+        deviations: Optional[DeviationStore] = None,
     ):
         """
         Initialize the entity restructurer.
@@ -74,6 +76,7 @@ class EntityRestructurer:
             type_mappings: Optional TypeMappings instance for translations
             naming_templates: Optional naming-template configuration
             language: Language code for translations (default: "en")
+            deviations: Names the user keeps although the templates differ
         """
         self.client = client
         self._structure: Dict[str, Dict[str, Dict[str, Any]]] = {
@@ -84,6 +87,7 @@ class EntityRestructurer:
         }
         self.naming_overrides = naming_overrides or NamingOverrides()
         self.naming_templates = naming_templates or NamingTemplates()
+        self.deviations = deviations if deviations is not None else DeviationStore()
         self.language = language
 
         # Initialize type mappings for translations
