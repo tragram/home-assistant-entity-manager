@@ -8,11 +8,11 @@ the current states.
 Terms:
 
 - *suffix*: the part of a name after area and device ("Temperature"); see
-  ``EntityRestructurer.entity_suffix``. A *derived* suffix comes from the old
-  object ID or the entity type of an entity nobody named: it keeps the ID
-  distinct but is never written as a name.
+  ``EntityRestructurer.entity_suffix``. An empty suffix is the device's main
+  entity, which HA shows by the device name alone.
 - *registry name*: the user's name HA stores for an entity (``name``). ``None``
-  means none, so HA shows the integration's name; ``""`` is an explicit blank.
+  means none, so HA shows the integration's name; ``""`` is an explicit blank:
+  the main entity, even if the integration gives it a name.
 """
 
 from collections import Counter
@@ -32,9 +32,7 @@ class EntitySuffixes:
     """
 
     current: str
-    current_derived: bool
     native: str
-    native_derived: bool
 
 
 @dataclass(frozen=True)
@@ -42,9 +40,10 @@ class RenameOptions:
     """What a rename should change besides the names templates produce.
 
     ``reset_entity_ids`` rebuilds IDs from the integration's names (learned
-    translations still apply); ``reset_entity_names`` additionally removes
-    every registry name. ``suffixes`` holds explicit per-entity edits, which
-    always win.
+    translations still apply); ``reset_entity_names`` additionally ignores
+    the names the user set and the learned translations, so every entity is
+    named as if its device were added now. ``suffixes`` holds explicit
+    per-entity edits, which always win.
     """
 
     reset_entity_ids: bool = False
@@ -155,12 +154,13 @@ def registry_name_matches(entity_info: Mapping[str, Any], desired: Optional[str]
     """Return whether storing ``desired`` would change nothing visible.
 
     ``None`` removes the user's name; an override identical to the
-    integration's name already looks like that. ``""`` on an entity without
-    any name is already blank. Otherwise the shown name must equal ``desired``.
+    integration's name already looks like that, and so does a blank on an
+    entity the integration gives no name. ``""`` on an entity without any
+    name is already blank. Otherwise the shown name must equal ``desired``.
     """
     user_name = entity_info.get("name")
     if desired is None:
-        return user_name is None or user_name == entity_info.get("original_name")
+        return user_name is None or user_name == (entity_info.get("original_name") or "")
     if user_name is not None:
         return desired == user_name
     if desired == "":
@@ -226,9 +226,10 @@ def capture_suffixes(
     for entity_id in entity_ids:
         state = states_by_id.get(entity_id, {})
         kwargs = _device_kwargs(restructurer, entity_id, device_id)
-        current, current_derived = restructurer.entity_suffix(entity_id, state, **kwargs)
-        native, native_derived = restructurer.entity_suffix(entity_id, state, native=True, **kwargs)
-        captured[entity_id] = EntitySuffixes(current, current_derived, native, native_derived)
+        captured[entity_id] = EntitySuffixes(
+            restructurer.entity_suffix(entity_id, state, **kwargs),
+            restructurer.entity_suffix(entity_id, state, native=True, **kwargs),
+        )
     return captured
 
 
@@ -283,25 +284,22 @@ def _plan_entity(
 ) -> EntityPlan:
     explicit = options.suffixes.get(entity_id)
     if explicit is not None:
-        suffix, derived = explicit, False
+        suffix = explicit
     else:
-        if options.reset_entity_ids or options.reset_entity_names:
-            suffix, derived = suffixes.native, suffixes.native_derived
-        else:
-            suffix, derived = suffixes.current, suffixes.current_derived
+        reset = options.reset_entity_ids or options.reset_entity_names
+        suffix = suffixes.native if reset else suffixes.current
         # A name reset goes back to the integration's names on purpose;
         # everything else follows the user's learned translations.
         mapped = None if options.reset_entity_names else suffix_mapping(mappings, suffix, entity_id.partition(".")[0])
         if mapped is not None:
-            suffix, derived = mapped, False
+            suffix = mapped
 
     new_id, rendered = restructurer.generate_new_entity_id(entity_id, dict(state), suffix, **device_kwargs)
-    if derived and suffix:
-        # Only the ID keeps a derived suffix; the name is built without it.
-        rendered = restructurer.generate_new_entity_id(entity_id, dict(state), "", **device_kwargs)[1]
-    name = None if options.reset_entity_names and explicit is None else rendered
-
     info = restructurer.entities.get(entity_id, {})
+    # Store a name only where the integration's differs: no name when the
+    # integration's is right; its cleaned form when it repeats the device
+    # ("C - 1PP - Relax - Hudba LED" -> "LED"); "" when nothing is left.
+    name = None if rendered == (info.get("original_name") or "") else rendered
     plan = EntityPlan(
         old_id=entity_id,
         new_id=new_id,

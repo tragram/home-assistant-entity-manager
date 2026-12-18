@@ -263,8 +263,8 @@ def test_device_rename_keeps_distinct_native_names(registry) -> None:
     add_entity(registry, "event.old_right", "Button Right")
 
     assert planned(registry) == [
-        ("event.old_left", "event.hall_wall_switch_button_left", "Button Left"),
-        ("event.old_right", "event.hall_wall_switch_button_right", "Button Right"),
+        ("event.old_left", "event.hall_wall_switch_button_left", None),
+        ("event.old_right", "event.hall_wall_switch_button_right", None),
     ]
 
 
@@ -273,7 +273,7 @@ def test_device_rename_reset_ids_uses_native_names(registry) -> None:
     add_entity(registry, "sensor.custom_id", "Temperature", name="My displayed temperature")
 
     assert planned(registry, reset_entity_ids=True) == [
-        ("sensor.custom_id", "sensor.hall_wall_switch_temperature", "Temperature")
+        ("sensor.custom_id", "sensor.hall_wall_switch_temperature", None)
     ]
 
 
@@ -303,8 +303,8 @@ def test_device_rename_includes_switch_as_light_helper(registry) -> None:
     }
 
     assert planned(registry) == [
-        ("switch.hall_lamp", "switch.hall_wall_switch", ""),
-        ("light.hall_lamp", "light.hall_wall_switch", ""),
+        ("switch.hall_lamp", "switch.hall_wall_switch", None),
+        ("light.hall_lamp", "light.hall_wall_switch", None),
     ]
 
 

@@ -2564,7 +2564,6 @@ def _hierarchy_entity(
         "disabled_by": info.get("disabled_by"),
         "labels": info.get("labels", []),
         "platform": info.get("platform"),
-        "has_entity_name": info.get("has_entity_name", False),
         "is_orphan": is_orphan,
     }
 

@@ -426,17 +426,12 @@
                     <label x-text="t('settings.naming_preset')">Preset</label>
                     <select class="filter-select" style="width: 100%;" x-ref="namingPresetSelect"
                             x-model="namingPreset" @change="selectNamingPreset()">
-                        <option value="entity_manager">Entity Manager</option>
-                        <option value="home_assistant">Home Assistant</option>
+                        <option value="home_assistant" x-text="t('settings.preset_home_assistant')">Area, device, entity</option>
+                        <option value="with_floor" x-text="t('settings.preset_with_floor')">Floor, area, device, entity</option>
                         <option value="custom">Custom</option>
                     </select>
                 </div>
 
-                <div class="form-group">
-                    <label x-text="t('settings.device_name_template')">Device name template</label>
-                    <input class="edit-input" style="width: 100%;" x-model="namingTemplates.device_name"
-                           @input.debounce.400ms="previewNamingTemplates()">
-                </div>
                 <div class="form-group">
                     <label x-text="t('settings.integration_device_name_template')">Zigbee2MQTT device name template</label>
                     <input class="edit-input" style="width: 100%;" x-model="namingTemplates.integration_device_name"
@@ -444,11 +439,6 @@
                            @input.debounce.400ms="previewNamingTemplates()">
                     <p style="color: #6b7280; font-size: 0.8rem; margin-top: 4px;"
                        x-text="t('settings.integration_device_name_hint')"></p>
-                </div>
-                <div class="form-group">
-                    <label x-text="t('settings.entity_name_template')">Entity name template</label>
-                    <input class="edit-input" style="width: 100%;" x-model="namingTemplates.entity_name"
-                           @input.debounce.400ms="previewNamingTemplates()">
                 </div>
                 <div class="form-group">
                     <label x-text="t('settings.entity_id_template')">Entity ID template</label>
@@ -464,9 +454,7 @@
                 <div style="margin-top: 16px; padding: 12px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px;">
                     <strong x-text="t('settings.naming_preview')">Example preview</strong>
                     <div style="margin-top: 8px; font-size: 0.9rem;">
-                        <div><span x-text="t('settings.device_name_template')"></span>: <code x-text="namingPreview.device_name || '—'"></code></div>
-                        <div><span x-text="t('settings.integration_device_name_template')"></span>: <code x-text="namingPreview.integration_device_name || namingPreview.device_name || '—'"></code></div>
-                        <div><span x-text="t('settings.entity_name_template')"></span>: <code x-text="namingPreview.entity_name || '—'"></code></div>
+                        <div><span x-text="t('settings.integration_device_name_template')"></span>: <code x-text="namingPreview.integration_device_name || 'Thermostat'"></code></div>
                         <div><span x-text="t('settings.entity_id_template')"></span>: <code x-text="namingPreview.entity_id || '—'"></code></div>
                     </div>
                 </div>
@@ -845,9 +833,9 @@
                 apiToken: { configured: false, created_at: null, last_used_at: null },
                 newApiToken: '',
                 tokenCopied: false,
-                namingPreset: 'entity_manager',
+                namingPreset: 'home_assistant',
                 namingPresets: {},
-                namingTemplates: { device_name: '', integration_device_name: '', entity_name: '', entity_id: '' },
+                namingTemplates: { integration_device_name: '', entity_id: '' },
                 namingFields: [],
                 namingPreview: {},
                 namingMessage: '',
@@ -990,7 +978,7 @@
                 selectNamingPreset() {
                     const preset = this.namingPresets[this.namingPreset];
                     if (preset?.templates) {
-                        // Presets only cover HA's names; keep the Zigbee2MQTT template.
+                        // Presets only cover the entity ID; keep the Zigbee2MQTT template.
                         this.namingTemplates = {
                             ...preset.templates,
                             integration_device_name: this.namingTemplates.integration_device_name || ''

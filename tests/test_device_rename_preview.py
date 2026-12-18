@@ -70,7 +70,7 @@ def test_preview_plans_device_rename_without_touching_registry(restructurer) -> 
         {
             "old_id": SENSOR,
             "new_id": "sensor.living_room_thermostat_temperature",
-            "name": "Temperature",
+            "name": None,
             "suffix": "Temperature",
             "old_name": "Temperature",
             "new_name": "Temperature",

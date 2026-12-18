@@ -62,10 +62,10 @@ def restructurer(tmp_path):
     ("preset", "expected_id", "expected_entity_name", "expected_device_name"),
     [
         (
-            "entity_manager",
-            "sensor.living_room_controller_temperature",
-            "Living room Controller Temperature",
-            "Living room Controller",
+            "with_floor",
+            "sensor.ground_floor_living_room_controller_temperature",
+            "Temperature",
+            "Controller",
         ),
         (
             "home_assistant",
@@ -166,8 +166,8 @@ def test_composed_user_name_is_reduced_to_its_suffix(restructurer):
     restructurer.naming_templates.apply_preset("home_assistant")
     restructurer.entities["sensor.existing_id"]["name"] = "Living room Controller Sensor"
 
-    assert restructurer.entity_suffix("sensor.existing_id", {}) == ("Sensor", False)
-    assert restructurer.entity_suffix("sensor.existing_id", {}, native=True) == ("Temperature", False)
+    assert restructurer.entity_suffix("sensor.existing_id", {}) == "Sensor"
+    assert restructurer.entity_suffix("sensor.existing_id", {}, native=True) == "Temperature"
 
 
 def test_native_entity_name_equal_to_device_name_is_empty_suffix(restructurer):
@@ -213,15 +213,17 @@ def test_legacy_main_entity_full_name_is_reduced_to_empty_suffix(restructurer):
 
 
 @pytest.mark.parametrize(
-    "registry_name, original_name, friendly_name",
+    "registry_name, original_name, friendly_name, expected",
     [
-        ("Controller light", None, None),
-        (None, "Controller_light", None),
-        (None, None, "living_room_controller_light"),
+        ("Controller light", None, None, ("light.living_room_controller_light", "light")),
+        (None, "Controller_light", None, ("light.living_room_controller_light", "light")),
+        (None, None, "living_room_controller_light", ("light.living_room_controller", "")),
     ],
 )
-def test_device_name_plus_domain_is_main_entity(restructurer, registry_name, original_name, friendly_name):
-    """``<device> light`` on the device's only light leaves no lowercase ``light`` suffix."""
+def test_device_name_plus_domain_keeps_the_domain_word(
+    restructurer, registry_name, original_name, friendly_name, expected
+):
+    """``<device> light`` names the entity "light", as in HA; only a nameless entity is the main one."""
     restructurer.naming_templates.apply_preset("home_assistant")
     restructurer.entities = {
         "light.controller_light": {
@@ -242,10 +244,7 @@ def test_device_name_plus_domain_is_main_entity(restructurer, registry_name, ori
     }
     state = {"attributes": {"friendly_name": friendly_name}} if friendly_name else {}
 
-    assert restructurer.generate_new_entity_id("light.controller_light", state) == (
-        "light.living_room_controller",
-        "",
-    )
+    assert restructurer.generate_new_entity_id("light.controller_light", state) == expected
 
 
 @pytest.mark.parametrize("has_entity_name", [True, False])
@@ -311,22 +310,13 @@ def test_domain_name_is_kept_among_several_entities_of_the_domain(restructurer):
     )
 
 
-def test_composed_state_name_is_reduced_to_entity_name(restructurer):
-    restructurer.naming_templates.apply_preset("home_assistant")
+def test_nameless_sensor_is_main_entity(restructurer):
+    """No name of its own makes any entity the main one; its device class adds nothing."""
     restructurer.entities["sensor.existing_id"].update({"original_name": None, "name": None})
-
-    assert restructurer.generate_new_entity_id(
-        "sensor.existing_id",
-        {"attributes": {"friendly_name": "Living room Controller Temperature"}},
-    ) == ("sensor.living_room_controller_temperature", "Temperature")
-
-
-def test_device_class_is_last_resort_when_ha_provides_no_name(restructurer):
-    restructurer.entities["sensor.existing_id"].update({"original_name": None, "name": None, "has_entity_name": False})
 
     context = restructurer.build_naming_context("sensor.existing_id", {})
 
-    assert context["entity"] == "Temperature"
+    assert context["entity"] == ""
 
 
 def test_main_entity_keeps_empty_name_without_state_data(restructurer):
@@ -350,41 +340,14 @@ def test_main_entity_keeps_empty_name_without_state_data(restructurer):
     )
 
 
-def test_existing_object_id_preserves_suffix_without_native_name(restructurer):
-    """Legacy entities retain their distinct object-ID suffixes."""
-    entity_id = "sensor.living_room_controller_energy_consumed"
-    restructurer.entities = {
-        entity_id: {
-            "id": "registry-energy",
-            "entity_id": entity_id,
-            "device_id": "device-1",
-            "original_name": None,
-            "name": None,
-        }
-    }
-
-    context = restructurer.build_naming_context(
-        entity_id,
-        {"attributes": {"friendly_name": "Living room Controller"}},
-    )
-
-    assert context["entity"] == "Energy Consumed"
-
-
-def test_custom_templates_can_use_floor_and_metadata(restructurer):
-    restructurer.naming_templates.set_templates(
-        {
-            "device_name": "{floor} {manufacturer} {device}",
-            "entity_name": "{area} {entity} ({model})",
-            "entity_id": "{floor_id} {integration} {device} {entity}",
-        }
-    )
+def test_custom_entity_id_template_can_use_floor_and_metadata(restructurer):
+    restructurer.naming_templates.set_templates({"entity_id": "{floor_id} {integration} {device} {entity}"})
 
     assert restructurer.generate_new_entity_id("sensor.existing_id", {}) == (
         "sensor.ground_example_controller_temperature",
-        "Living room Temperature (Model 1)",
+        "Temperature",
     )
-    assert restructurer.generate_device_name("device-1") == "Ground floor Acme Controller"
+    assert restructurer.generate_device_name("device-1") == "Controller"
 
 
 def test_entity_area_overrides_device_area(restructurer):
@@ -445,5 +408,49 @@ def test_explicit_blank_entity_name_is_kept(restructurer) -> None:
     """A blank HA name must not fall through to the native name or the ID."""
     restructurer.entities["sensor.existing_id"]["name"] = ""
 
-    assert restructurer.entity_suffix("sensor.existing_id", {}) == ("", False)
-    assert restructurer.entity_suffix("sensor.existing_id", {}, native=True) == ("Temperature", False)
+    assert restructurer.entity_suffix("sensor.existing_id", {}) == ""
+    assert restructurer.entity_suffix("sensor.existing_id", {}, native=True) == "Temperature"
+
+
+def test_area_id_spanning_a_stripped_floor_name_is_stripped_too(restructurer):
+    """Floor "C - 1NP" must not hide area ID c_1np_obyvak in an old full name."""
+    restructurer.floors = {"c_1np": {"floor_id": "c_1np", "name": "C - 1NP"}}
+    restructurer.areas = {"c_1np_obyvak": {"area_id": "c_1np_obyvak", "name": "C - Obývák", "floor_id": "c_1np"}}
+    restructurer.devices = {
+        "device-1": {
+            "id": "device-1",
+            "name": "C - 1NP - Projektor",
+            "name_by_user": "Projektor",
+            "area_id": "c_1np_obyvak",
+        }
+    }
+    restructurer.entities = {
+        "switch.c_1np_obyvak_projektor": {
+            "id": "registry-1",
+            "entity_id": "switch.c_1np_obyvak_projektor",
+            "device_id": "device-1",
+            "platform": "template",
+            "original_name": "C - 1NP - Obývák - Projektor",
+        }
+    }
+
+    assert restructurer.entity_suffix("switch.c_1np_obyvak_projektor", {}) == ""
+
+
+def test_nameless_entity_is_main_entity_whatever_its_object_id(restructurer):
+    """An old ID that splits badly ("..._apple_tv" + "music_assistant") adds no suffix."""
+    restructurer.areas = {"c_1np_obyvak": {"area_id": "c_1np_obyvak", "name": "C - Obývák"}}
+    restructurer.devices = {
+        "device-1": {
+            "id": "device-1",
+            "name": "C - 1NP - Obyvak - Apple TV",
+            "name_by_user": "Apple TV - Music Assistant",
+            "area_id": "c_1np_obyvak",
+        }
+    }
+    entity_id = "media_player.c_1np_obyvak_apple_tv_music_assistant"
+    restructurer.entities = {
+        entity_id: {"id": "registry-1", "entity_id": entity_id, "device_id": "device-1", "platform": "music_assistant"}
+    }
+
+    assert restructurer.entity_suffix(entity_id, {}) == ""

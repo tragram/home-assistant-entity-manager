@@ -9,7 +9,7 @@ from naming_overrides import NamingOverrides
 from naming_templates import NamingTemplates
 import web_ui
 
-HA_TEMPLATES = {"device_name": "{device}", "entity_name": "{entity}", "entity_id": "{area} {device} {entity}"}
+HA_TEMPLATES = {"entity_id": "{area} {device} {entity}"}
 
 
 class FakeTypeMappings:

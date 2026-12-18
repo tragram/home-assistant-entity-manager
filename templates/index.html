@@ -2647,19 +2647,19 @@
                                 <template x-for="change in row.entity_changes" :key="change.old_id">
                                     <div class="px-4 py-2 border-b last:border-b-0 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 items-center">
                                         <div class="min-w-0">
-                                            <div class="truncate" :class="change.name_diff.same ? 'text-gray-400' : 'text-gray-700'">
+                                            <div class="break-words" :class="change.name_diff.same ? 'text-gray-400' : 'text-gray-700'">
                                                 <span x-show="!change.old_name" class="italic" x-text="t('entity.uses_device_name')"></span>
                                                 <span x-show="change.old_name"><span x-text="change.name_diff.prefix"></span><span class="bg-red-100 text-red-800 rounded-sm" x-text="change.name_diff.old"></span><span x-text="change.name_diff.suffix"></span></span>
                                             </div>
-                                            <code class="font-mono truncate block" :class="change.id_diff.same ? 'text-gray-400' : 'text-gray-500'"><span x-text="change.id_diff.prefix"></span><span class="bg-red-100 text-red-800 rounded-sm" x-text="change.id_diff.old"></span><span x-text="change.id_diff.suffix"></span></code>
+                                            <code class="font-mono break-all block" :class="change.id_diff.same ? 'text-gray-400' : 'text-gray-500'"><span x-text="change.id_diff.prefix"></span><span class="bg-red-100 text-red-800 rounded-sm" x-text="change.id_diff.old"></span><span x-text="change.id_diff.suffix"></span></code>
                                         </div>
                                         <i class="ri-arrow-right-line text-gray-400"></i>
                                         <div class="min-w-0">
-                                            <div class="truncate" :class="change.name_diff.same ? 'text-gray-400' : 'text-green-700'">
+                                            <div class="break-words" :class="change.name_diff.same ? 'text-gray-400' : 'text-green-700'">
                                                 <span x-show="!change.new_name" class="italic" x-text="t('entity.uses_device_name')"></span>
                                                 <span x-show="change.new_name"><span x-text="change.name_diff.prefix"></span><span class="bg-green-100 font-semibold rounded-sm" x-text="change.name_diff.new"></span><span x-text="change.name_diff.suffix"></span></span>
                                             </div>
-                                            <code class="font-mono truncate block" :class="change.id_diff.same ? 'text-gray-400' : 'text-green-700'"><span x-text="change.id_diff.prefix"></span><span class="bg-green-100 font-semibold rounded-sm" x-text="change.id_diff.new"></span><span x-text="change.id_diff.suffix"></span></code>
+                                            <code class="font-mono break-all block" :class="change.id_diff.same ? 'text-gray-400' : 'text-green-700'"><span x-text="change.id_diff.prefix"></span><span class="bg-green-100 font-semibold rounded-sm" x-text="change.id_diff.new"></span><span x-text="change.id_diff.suffix"></span></code>
                                         </div>
                                     </div>
                                 </template>

@@ -1,4 +1,12 @@
-"""Persistent, safe naming templates for devices and entities."""
+"""Persistent, safe naming templates.
+
+Home Assistant (2026.11) builds every displayed name from its parts: area,
+device, entity. A device name is therefore only the device's own name and an
+entity name only the entity's own part (empty for the device's main entity);
+neither is configurable. Only the entity ID, which HA never composes for
+existing entities, is rendered from a template. Name templates saved by older
+versions are kept in the history, only to recognise names made with them.
+"""
 
 from copy import deepcopy
 import json
@@ -14,7 +22,7 @@ from name_slug import normalize_name
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_TEMPLATE_LENGTH = 255
 
 ALLOWED_FIELDS = frozenset(
@@ -36,23 +44,23 @@ ALLOWED_FIELDS = frozenset(
 )
 
 PRESETS = {
-    "entity_manager": {
-        "label": "Entity Manager",
-        "templates": {
-            "device_name": "{area} {device}",
-            "entity_name": "{area} {device} {entity}",
-            "entity_id": "{area} {device} {entity}",
-        },
-    },
     "home_assistant": {
         "label": "Home Assistant",
-        "templates": {
-            "device_name": "{device}",
-            "entity_name": "{entity}",
-            "entity_id": "{area} {device} {entity}",
-        },
+        "templates": {"entity_id": "{area} {device} {entity}"},
+    },
+    "with_floor": {
+        "label": "Floor, area, device",
+        "templates": {"entity_id": "{floor} {area} {device} {entity}"},
     },
 }
+
+# The names HA composes itself: each holds only its own part.
+NAME_TEMPLATES = {"device_name": "{device}", "entity_name": "{entity}"}
+# Name templates of earlier versions, to recognise names they produced.
+_LEGACY_NAME_TEMPLATES = (
+    {"device_name": "{area} {device}", "entity_name": "{area} {device} {entity}"},
+    NAME_TEMPLATES,
+)
 
 _V1_HOME_ASSISTANT_TEMPLATES = {
     "device_name": "{device}",
@@ -60,7 +68,7 @@ _V1_HOME_ASSISTANT_TEMPLATES = {
     "entity_id": "{device} {entity}",
 }
 
-DEFAULT_PRESET = "entity_manager"
+DEFAULT_PRESET = "home_assistant"
 DEFAULT_TEMPLATES = PRESETS[DEFAULT_PRESET]["templates"]
 REQUIRED_TEMPLATE_KEYS = frozenset(DEFAULT_TEMPLATES)
 # Device name pushed to integrations that keep their own names (Zigbee2MQTT).
@@ -115,10 +123,9 @@ class NamingTemplates:
         try:
             with self.storage_path.open("r", encoding="utf-8") as file:
                 data = json.load(file)
+            migrated = self._migrate(data)
             templates = data.get("templates", {})
             self.validate_templates(templates)
-            migrated = self._migrate(data)
-            templates = data["templates"]
             data["version"] = SCHEMA_VERSION
             data.setdefault("preset", self.matching_preset(templates) or "custom")
             data.setdefault("history", [])
@@ -131,15 +138,24 @@ class NamingTemplates:
 
     @staticmethod
     def _migrate(data: Dict[str, Any]) -> bool:
-        """Apply migrations to stored preset configurations."""
-        if not (
-            data.get("version", 1) < 2
-            and data.get("preset") == "home_assistant"
-            and data.get("templates") == _V1_HOME_ASSISTANT_TEMPLATES
-        ):
+        """Bring stored configurations up to the current schema."""
+        version = data.get("version", 1)
+        if version >= SCHEMA_VERSION:
             return False
-        data.setdefault("history", []).insert(0, deepcopy(data["templates"]))
-        data["templates"] = deepcopy(PRESETS["home_assistant"]["templates"])
+        templates = data.get("templates")
+        if not isinstance(templates, dict):
+            return False
+        history = data.setdefault("history", [])
+        if version < 2 and data.get("preset") == "home_assistant" and templates == _V1_HOME_ASSISTANT_TEMPLATES:
+            history.insert(0, deepcopy(templates))
+            templates = {**templates, **PRESETS["home_assistant"]["templates"]}
+        if set(NAME_TEMPLATES) & set(templates):
+            # Names are no longer templated; keep the old ones for parsing.
+            if templates not in history:
+                history.insert(0, deepcopy(templates))
+            templates = {key: value for key, value in templates.items() if key not in NAME_TEMPLATES}
+        data["templates"] = templates
+        data["preset"] = NamingTemplates.matching_preset(templates) or "custom"
         return True
 
     def _write_data(self, data: Mapping[str, Any]) -> None:
@@ -179,13 +195,9 @@ class NamingTemplates:
             if key in OPTIONAL_TEMPLATE_KEYS and template == "":
                 continue
             cls.validate_template(template)
-        if "device" not in _field_names(templates["device_name"]):
-            raise NamingTemplateError("The device-name template must contain {device}")
         integration_template = templates.get(INTEGRATION_DEVICE_NAME)
         if integration_template and "device" not in _field_names(integration_template):
             raise NamingTemplateError("The integration device-name template must contain {device}")
-        if "entity" not in _field_names(templates["entity_name"]):
-            raise NamingTemplateError("The entity-name template must contain {entity}")
         if not {"device", "entity"}.intersection(_field_names(templates["entity_id"])):
             raise NamingTemplateError("The entity-ID template must contain {device} or {entity}")
 
@@ -249,7 +261,9 @@ class NamingTemplates:
         return self.set_templates({**PRESETS[preset]["templates"], **optional})
 
     def render(self, template_key: str, context: Mapping[str, Any], normalize: bool = False) -> str:
-        """Render one active template with a safe, flat context."""
+        """Render one active template (or a fixed name template) with a safe, flat context."""
+        if template_key in NAME_TEMPLATES:
+            return self.render_template(NAME_TEMPLATES[template_key], context, normalize=normalize)
         if template_key not in TEMPLATE_KEYS:
             raise NamingTemplateError(f"Unknown template type: {template_key}")
         if template_key not in self.data["templates"]:
@@ -275,6 +289,7 @@ class NamingTemplates:
         groups = [self.data.get("templates", {})]
         groups.extend(self.data.get("history", []))
         groups.extend(preset["templates"] for preset in PRESETS.values())
+        groups.extend(_LEGACY_NAME_TEMPLATES)
         for templates in groups:
             template = templates.get(template_key)
             if template and template not in seen:

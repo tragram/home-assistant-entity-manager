@@ -78,11 +78,17 @@ Examples:
 
 ### Naming templates
 
-The Settings page provides two presets `Entity Manager` and `Home Assistant` and fully custom templates for
-device names, entity registry names, and entity IDs. The Entity Manager preset remains the default, so upgrading does
-not propose a different naming scheme unless you choose one.
+Home Assistant (2026.11 and later) builds every displayed name from its parts: area, device and entity. Names are
+therefore not templated: a device keeps only its own name and an entity only its own part, such as "Power", or no name
+at all for the device's main entity. Area, floor and device names left in older names are removed.
 
-Templates can use the following Home Assistant context:
+Only the entity ID is composed from a template, because Home Assistant never changes existing entity IDs. The Settings
+page offers the presets `Area, device, entity` (the default, as Home Assistant composes new IDs) and
+`Floor, area, device, entity`, or a custom template. References in automations, scripts, scenes and dashboards are
+updated when an entity ID changes. Name templates saved by earlier versions are dropped on upgrade and only used to
+recognise names they produced.
+
+The entity-ID template can use the following Home Assistant context:
 
 `{floor}`, `{floor_id}`, `{area}`, `{area_id}`, `{device}`, `{device_id}`, `{entity}`, `{entity_id}`, `{domain}`,
 `{device_class}`, `{manufacturer}`, `{model}`, and `{integration}`.

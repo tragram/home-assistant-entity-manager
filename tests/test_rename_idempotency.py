@@ -125,7 +125,7 @@ ITEMS = [
 ]
 
 
-@pytest.mark.parametrize("preset", ["home_assistant", "entity_manager"])
+@pytest.mark.parametrize("preset", ["home_assistant", "with_floor"])
 @pytest.mark.parametrize("item", ITEMS)
 def test_second_identical_run_changes_nothing(tmp_path, preset, item) -> None:
     r = build(tmp_path, preset)
@@ -141,17 +141,14 @@ def test_second_identical_run_changes_nothing(tmp_path, preset, item) -> None:
 def converges(preset, item) -> bool:
     """Whether the normal naming rules agree with the result of ``item``.
 
-    Resetting names to the integration's deliberately departs from templates
-    and learned translations that produce other names: the entity_manager
-    device template adds the area, and name templates or mappings may rename
-    entities. Afterwards the normal view proposes those names again.
+    Resetting names to the integration's deliberately departs from learned
+    translations that produce other names; afterwards the normal view
+    proposes those names again.
     """
-    if item.get("reset_entity_names"):
-        return False
-    return not (item.get("reset_device_name") and preset == "entity_manager")
+    return not item.get("reset_entity_names")
 
 
-@pytest.mark.parametrize("preset", ["home_assistant", "entity_manager"])
+@pytest.mark.parametrize("preset", ["home_assistant", "with_floor"])
 @pytest.mark.parametrize("item", ITEMS)
 def test_plain_device_rename_afterwards_changes_nothing(tmp_path, preset, item) -> None:
     """After a run, re-saving the device under its current name is a no-op."""
@@ -182,9 +179,7 @@ def test_old_area_slug_in_entity_id_is_not_kept_as_suffix(tmp_path, original_nam
     renamed to "Kardio"; the entity ID template uses ``{area_id}``.
     """
     r = build(tmp_path, "home_assistant")
-    r.naming_templates.set_templates(
-        {"device_name": "{device}", "entity_name": "{entity}", "entity_id": "{area_id} {device} {entity}"}
-    )
+    r.naming_templates.set_templates({"entity_id": "{area_id} {device} {entity}"})
     r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
     r.devices = {
         DEVICE: {
@@ -222,9 +217,7 @@ def test_reset_repairs_names_broken_by_earlier_renames(
 ) -> None:
     """A stored name that only repeats hierarchy must not end up in the ID again."""
     r = build(tmp_path, "home_assistant")
-    r.naming_templates.set_templates(
-        {"device_name": "{device}", "entity_name": "{entity}", "entity_id": "{area_id} {device} {entity}"}
-    )
+    r.naming_templates.set_templates({"entity_id": "{area_id} {device} {entity}"})
     r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
     r.devices = {DEVICE: {"id": DEVICE, "name": "shelly1-ABC", "name_by_user": device_name, "area_id": "c_1pp_kardio"}}
     r.entities = {entity_id: entity(entity_id, original_name, has_entity_name=has_entity_name, name=broken_name)}
@@ -238,7 +231,7 @@ def test_reset_repairs_names_broken_by_earlier_renames(
     assert run(r, item) == []
 
 
-@pytest.mark.parametrize("preset", ["home_assistant", "entity_manager"])
+@pytest.mark.parametrize("preset", ["home_assistant", "with_floor"])
 @pytest.mark.parametrize(
     "entity_id", ["binary_sensor.c_1pp_kardio_okno_leve_okno", "binary_sensor.c_1pp_kardio_okno_leve_window"]
 )
@@ -250,21 +243,16 @@ def test_reset_repairs_names_broken_by_earlier_renames(
         pytest.param({"base_name": "Okno - levé", "reset_entity_names": True}, id="reset-names"),
     ],
 )
-def test_object_id_suffix_of_nameless_entity_is_not_written_as_name(tmp_path, preset, entity_id, item) -> None:
-    """A suffix kept from the object ID only keeps the ID distinct; it is no name."""
+def test_nameless_entity_drops_object_id_suffix(tmp_path, preset, entity_id, item) -> None:
+    """A nameless window sensor is the main entity: "_okno" or "_window" from its old ID goes."""
     r = build(tmp_path, preset)
     r.naming_templates.set_templates({**r.naming_templates.get_templates(), "entity_id": "{area_id} {device} {entity}"})
     r.areas = {"c_1pp_kardio": {"area_id": "c_1pp_kardio", "name": "Kardio"}}
     r.devices = {DEVICE: {"id": DEVICE, "name": "HmIP-SWDO", "name_by_user": "Okno - levé", "area_id": "c_1pp_kardio"}}
     r.entities = {entity_id: entity(entity_id, None, has_entity_name=False, original_device_class="window")}
 
-    changed = run(r, item)
+    run(r, item)
 
-    if preset == "home_assistant":
-        assert changed == []
-        assert r.entities[entity_id].get("name") is None
-    else:
-        # Full names from the template, but without the object-ID fragment.
-        assert [entity_id] == list(r.entities)
-        assert r.entities[entity_id].get("name") in (None, "Kardio Okno - levé")
+    assert list(r.entities) == ["binary_sensor.c_1pp_kardio_okno_leve"]
+    assert r.entities["binary_sensor.c_1pp_kardio_okno_leve"].get("name") is None
     assert run(r, item) == []

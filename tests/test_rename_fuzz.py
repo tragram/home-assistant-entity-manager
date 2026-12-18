@@ -51,13 +51,7 @@ def make_case(seed, tmp_path):
     template = rng.choice(ID_TEMPLATES)
 
     r = build(tmp_path, "home_assistant")
-    r.naming_templates.set_templates(
-        {
-            "device_name": rng.choice(["{device}", "{area} {device}", "{floor} {area} {device}"]),
-            "entity_name": rng.choice(["{entity}", "{area} {device} {entity}"]),
-            "entity_id": template,
-        }
-    )
+    r.naming_templates.set_templates({"entity_id": template})
     r.floors = {floor[0]: {"floor_id": floor[0], "name": floor[1]}} if floor else {}
     r.areas = {area_id: {"area_id": area_id, "name": area_name, **({"floor_id": floor[0]} if floor else {})}}
     hierarchy = [area_name, old_area_name, area_id] + ([floor[1], floor[0]] if floor else [])

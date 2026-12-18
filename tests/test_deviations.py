@@ -115,15 +115,15 @@ def test_device_rename_keeps_deviated_entity(restructurer, store) -> None:
 
 
 def test_deviated_device_name_is_kept_unless_edited(restructurer, store) -> None:
-    restructurer.naming_templates.apply_preset("entity_manager")
+    restructurer.devices["device-1"]["name_by_user"] = "Living room Controller"
     unchanged = plan_device(restructurer, DeviceRequest("device-1"), {})
-    assert unchanged.device_changed is True  # the template adds the area
+    assert unchanged.device_changed is True  # the area leaves the device name
 
     store.mark("devices", "device-1")
     kept = plan_device(restructurer, DeviceRequest("device-1"), {})
     assert kept.device_changed is False
     assert kept.deviation is True
-    assert kept.new_name == "Controller"
+    assert kept.new_name == "Living room Controller"
 
     same_base = plan_device(restructurer, DeviceRequest("device-1", base_name=kept_base(restructurer)), {})
     assert same_base.device_changed is False
